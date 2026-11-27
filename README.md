@@ -45,11 +45,36 @@ init → storyboard.json → terms (term audit gate) → scaffold → scenes →
 - **Term audit:** a fresh subagent lists every new term. `tts` refuses to run under 150 spoken words per term or with more than 3 proper nouns.
 - **Voice:** Fish `s2.1-pro`, voice `1892a009ee39412b9eb6f6c9fc3b735a`. `{cue}` marks the word an animation starts on. Each take is transcribed and voiced again once if it differs from the script.
 - **Audit:** flags static stretches, jumps, missed cues, caption overlap, and scene errors.
-- **Music:** a piano and pad score made for each video. The slug picks the key, chords and tempo; each chapter can set a mood (`calm`, `curious`, `tense`, `resolve`). Set `music.file` to use your own track instead.
+- **Music:** a piano and pad score made for each video, ducked under the voice.
 
 ![Motion audit](docs/images/audit.jpg)
 
 Output goes to `~/Videos/kinesis/<slug>/<Title>.mp4` (or `--out DIR`, or `$KINESIS_OUT`).
+
+## Music
+
+Set these in `storyboard.json`:
+
+| Field | Default | Effect |
+|---|---|---|
+| `music.enabled` | `true` | `false` turns music off |
+| `music.volume` | `0.42` | music level before ducking |
+| `music.seed` | slug hash | integer; picks key, piano sound, chords, pattern and tempo |
+| `music.mood` | `calm` | mood for chapters without their own |
+| chapter `mood` | `music.mood` | mood for that chapter; 2 s crossfade between chapters |
+| `music.file` | none | your own track, looped or cut to fit; ignores seed and moods |
+
+| Mood | Scale | Tempo (bpm) | Feel |
+|---|---|---|---|
+| `calm` | major | 56–66 | even arpeggio |
+| `curious` | Lydian, suspended chords | 66–78 | sparse, unsettled |
+| `tense` | natural minor | 72–86 | dense, low repeated bass |
+| `resolve` | major, IV–I and V–I | 50–58 | slow, lands on the home chord |
+
+```json
+"music": { "volume": 0.35, "seed": 7 },
+"chapters": [{ "id": "01-hook", "mood": "curious" }, { "id": "02-how", "mood": "calm" }, { "id": "03-cost", "mood": "tense" }]
+```
 
 ## Docs
 

@@ -4,6 +4,8 @@ export const DEFAULT_VOICE = '1892a009ee39412b9eb6f6c9fc3b735a';
 export const DEFAULT_MODEL = 's2.1-pro';
 export const DEFAULT_TONE = '[warm, curious]';
 
+export type Mood = 'calm' | 'curious' | 'tense' | 'resolve';
+
 export interface Chapter {
   id: string;
   title: string;
@@ -15,6 +17,7 @@ export interface Chapter {
   hold?: number;
   keyframes?: number[];
   text: string;                 // filled by loadSB: narration joined with ' '
+  mood?: Mood;                  // music mood of this chapter; default storyboard music.mood
 }
 
 export interface Storyboard {
@@ -28,7 +31,7 @@ export interface Storyboard {
   tail: number;
   chrome: { chapterTitle?: boolean; progress?: boolean };
   captions: { burn?: boolean };
-  music: { enabled: boolean; volume: number };
+  music: { enabled: boolean; volume: number; seed?: number; mood?: Mood; file?: string };   // file: own track, relative to work dir or absolute; overrides seed and moods
   chapters: Chapter[];
 }
 

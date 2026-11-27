@@ -31,7 +31,7 @@ CAUTION: `final` replaces published outputs and deletes `work/` and `draft/` unl
 
 ## Storyboard and narration
 
-`init` supplies defaults. A chapter has `id`, `title`, `scene`, `visual`, `narration`, `takeaway`, and optional `min`, `hold`, `keyframes`.
+`init` supplies defaults. A chapter has `id`, `title`, `scene`, `visual`, `narration`, `takeaway`, and optional `min`, `hold`, `keyframes`, `mood`.
 A chapter `id` must match `^[a-z0-9][a-z0-9-]{0,63}$`, be unique, and not be `out`, `seg`, `final`, `draft`, `audio`, or `failed`.
 The scene path is relative to `work/` and must stay inside `work/scenes/`, symlinks included. Narration can be one string or an array of strings.
 
@@ -71,6 +71,8 @@ The scene path is relative to `work/` and must stay inside `work/scenes/`, symli
 - Captions keep the narration's punctuation.
 - Unchanged takes are cached. `--force` revoices all chapters. After script edits, repeat the term audit before `tts`.
 - Music is on by default and ducks beneath speech. Set `"music": {"enabled": false}` to disable it, or adjust `music.volume` from `0.42`.
+- Each video gets its own music. `music.seed` (an integer, default from the slug) picks the key, chords, figure, tempo, and piano sound; the same storyboard gives the same music. Set a chapter `"mood"` to `calm`, `curious`, `tense`, or `resolve` to fit what the chapter does; chapters without one use `music.mood` (default `calm`). The key stays the same for the whole video, and moods crossfade over 2 s at chapter boundaries.
+- To use your own track, set `music.file` to an audio file (relative to `work/` or absolute). It loops or is cut to the video length, fades in and out, and ducks like the score. Moods and seed are then ignored.
 
 ## Chapter agents
 

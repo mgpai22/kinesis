@@ -12,7 +12,7 @@ import { DEFAULT_MODEL, DEFAULT_TONE, DEFAULT_VOICE, type Chapter, type Storyboa
 import { isSilent, spokenTokens } from './src/words.ts';
 import { fishTextHash, lintNarration, toFishText, voiceChapters } from './src/tts.ts';
 import { checkTerms, termPrompt } from './src/terms.ts';
-import { musicBed, duckFilter } from './src/music.ts';
+import { musicBed, duckFilter, MOODS } from './src/music.ts';
 
 const HERE = import.meta.dir;
 const AUDIT_FPS = 4;
@@ -41,8 +41,8 @@ const clock = (s: number) => { s = Math.max(0, s); const m = Math.floor(s / 60);
 const escapeHTML = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const shq = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, SLUG = /^[a-z0-9][a-z0-9-]{0,99}$/;
-// Chapter ids that would name a file the CLI writes for itself (audit/<mode>/report.json, audio/score-<frames>.wav).
-const RESERVED = ['out', 'seg', 'final', 'draft', 'audio', 'failed', 'report'], RESERVED_RE = /^score-\d+$/;
+// Chapter ids that would name a file the CLI writes for itself (audit/<mode>/report.json, audio/score-<key>.wav).
+const RESERVED = ['out', 'seg', 'final', 'draft', 'audio', 'failed', 'report'], RESERVED_RE = /^score-[0-9a-f]{16}$/;
 function inside(root: string, p: string) {
   const r = path.relative(root, p);
   return !!r && r !== '..' && !r.startsWith('..' + path.sep) && !path.isAbsolute(r);
@@ -181,19 +181,35 @@ function loadSB(work: string): Storyboard {
   sb.lead ??= 0.4; sb.tail ??= 0.9;
   sb.chrome = { chapterTitle: true, progress: true, ...sb.chrome };
   sb.captions = { burn: true, ...sb.captions };
-  sb.music = { enabled: sb.music?.enabled ?? true, volume: sb.music?.volume ?? 0.42 };
+  const music = sb.music;
+  sb.music = { enabled: music?.enabled ?? true, volume: music?.volume ?? 0.42, seed: music?.seed, mood: music?.mood ?? 'calm', file: music?.file };
   if (sb.style !== '3blue' && sb.style !== 'plain') die('storyboard style must be 3blue or plain');
   if (typeof sb.slug !== 'string' || !SLUG.test(sb.slug)) die(`storyboard slug ${JSON.stringify(sb.slug)} must match ${SLUG}`);
   if (!Array.isArray(sb.chapters) || !sb.chapters.length) die('storyboard must contain at least one chapter');
+  const moodError = (m: unknown, where: string) => `unknown mood ${JSON.stringify(m)} in ${where}; use ${Object.keys(MOODS).join(', ')}`;
+  if (!Object.hasOwn(MOODS, sb.music.mood!)) die(moodError(sb.music.mood, 'music.mood'));
+  sb.music.seed ??= createHash('sha256').update(sb.slug).digest().readUInt32LE(0);
+  if (!Number.isSafeInteger(sb.music.seed)) die(`music.seed ${JSON.stringify(sb.music.seed)} must be an integer`);
+  if (sb.music.file !== undefined) {
+    if (typeof sb.music.file !== 'string' || !sb.music.file) die('music.file must be a path to an audio file');
+    if (!sb.music.enabled) log('warning: music.file is set but music.enabled is false, so no music plays');
+    else {
+      const file = sb.music.file = path.resolve(work, sb.music.file);
+      try { fs.accessSync(file, fs.constants.R_OK); } catch { die(`music.file ${file} is missing or unreadable`); }
+      if (!fs.statSync(file).isFile()) die(`music.file ${file} is not a file`);
+    }
+  }
   const seen = new Set<string>();
   sb.chapters.forEach((c, i) => {
     c.id ??= String(i + 1).padStart(2, '0');
     if (typeof c.id !== 'string' || !ID.test(c.id)) die(`chapter id ${JSON.stringify(c.id)} must match ${ID}`);
-    if (RESERVED.includes(c.id) || RESERVED_RE.test(c.id)) die(`chapter id "${c.id}" is reserved (${RESERVED.join(', ')}, score-<n>)`);
+    if (RESERVED.includes(c.id) || RESERVED_RE.test(c.id)) die(`chapter id "${c.id}" is reserved (${RESERVED.join(', ')}, score-<hex>)`);
     if (seen.has(c.id)) die(`duplicate chapter id "${c.id}"`);
     seen.add(c.id);
     c.scene ||= `scenes/${c.id}.html`;
     scenePath(work, c);
+    c.mood ??= sb.music.mood;
+    if (!Object.hasOwn(MOODS, c.mood!)) die(moodError(c.mood, `chapter ${c.id}`));
     c.text = Array.isArray(c.narration) ? c.narration.join(' ') : (c.narration || '');
   });
   return sb;
@@ -588,7 +604,9 @@ async function assemble(work: string, sb: Storyboard, T: Timeline, prof: Profile
       under(work, 'audio');
       const narration = path.join(outDir, 'voice.wav');
       await ffmpegTo(narration, ['-y', '-loglevel', 'error', ...inputs, '-filter_complex', filt.join(';'), '-map', '[out]', '-c:a', 'pcm_s16le']);
-      const score = await musicBed(work, T.total);
+      if (sb.music.file) log(`music: ${sb.music.file} (moods and seed ignored)`);
+      const score = await musicBed(work, T.total, sb.music.file ? { file: sb.music.file }
+        : { seed: sb.music.seed!, sections: T.chs.map(c => ({ mood: c.mood!, seconds: c.D })) });
       await ffmpegTo(path.join(outDir, 'narration.m4a'), ['-y', '-loglevel', 'error', '-i', narration, '-i', score, '-filter_complex', duckFilter(T.total, sb.music.volume),
         '-map', '[out]', '-c:a', 'aac', '-aac_coder', 'fast', '-b:a', prof.abr]);
     } else await ffmpegTo(path.join(outDir, 'narration.m4a'), ['-y', '-loglevel', 'error', ...inputs, '-filter_complex', filt.join(';'), '-map', '[out]',
@@ -978,6 +996,8 @@ const HELP = `kinesis
   brief <slug> <id> [--file F]
   final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]
 
+Storyboard music: { enabled, volume, seed, mood, file }. Moods: calm, curious, tense, resolve; a chapter
+"mood" overrides music.mood. seed defaults to a hash of the slug. file plays your own track instead.
 Every command accepts --out DIR and a work directory instead of a slug.
 Output root: --out, then KINESIS_OUT, then ~/Videos/kinesis.
 KINESIS_JOBS sets worker count. Default style: 3blue. --plain selects plain.

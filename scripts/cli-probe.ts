@@ -1,5 +1,5 @@
 // Offline CLI checks on throwaway work dirs: symlinked fixed outputs and runtime dirs, caption display from the
-// current script, moved cues with and without failed-voice markers, silent drafts, reserved chapter ids.
+// current script, moved cues with and without failed-voice markers, silent drafts, reserved chapter ids, music lint and own track.
 // Needs ffmpeg and Playwright Chromium.
 // Usage: bun scripts/cli-probe.ts
 import assert from 'node:assert/strict';
@@ -20,7 +20,7 @@ const fails = (r: SpawnSyncReturns<string>, msg: string, what: string) => {
   assert.match(r.stderr, new RegExp(msg), what);
 };
 
-function project(name: string, chapters: { id: string; narration: string }[], extra: Partial<Storyboard> = {}) {
+function project(name: string, chapters: { id: string; narration: string; mood?: string }[], extra: Partial<Storyboard> = {}) {
   const work = path.join(root, name, 'work');
   ok(cli('init', work), 'init');
   const f = path.join(work, 'storyboard.json'), sb = JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard;
@@ -48,8 +48,9 @@ const replaced = (victim: string, ...links: string[]) => {
   for (const l of links) assert.ok(fs.lstatSync(l).isFile(), `${l} is still a symlink`);
 };
 
-// Reserved ids name files the CLI writes for itself.
-for (const id of ['report', 'score-1440000']) fails(cli('brief', project(`reserved-${id}`, [{ id, narration: 'One two.' }]).work), 'reserved', id);
+// Reserved ids name files the CLI writes for itself; other score-* ids stay free.
+for (const id of ['report', 'score-0123456789abcdef']) fails(cli('brief', project(`reserved-${id}`, [{ id, narration: 'One two.' }]).work), 'reserved', id);
+for (const id of ['score-face', 'score-1440000']) ok(cli('brief', project(`free-${id}`, [{ id, narration: 'One two.' }]).work), id);
 
 // init refuses to copy the runtime through a symlinked work/runtime/ or a link inside it.
 {
@@ -100,6 +101,25 @@ for (const enabled of [false, true]) {
   const { work, sb } = project(`zero-${enabled}`, [{ id: 'c1', narration: 'One two.' }], { music: { enabled, volume: 0.42 } });
   take(work, sb, 'c1', 'One two.', [], 'anullsrc=r=48000:cl=mono');
   ok(cli('render', work, '--res', '320x180', '--fps', '10'), `all-zero take, music ${enabled}`);
+  assert.ok(fs.statSync(path.join(work, 'draft', 'out.mp4')).size > 0);
+}
+
+// Music lint: unknown moods and non-integer seeds stop; a missing track stops; a track with music off only warns.
+// A storyboard with its own track and chapter moods renders; the track replaces the score.
+{
+  const music = (extra: object) => ({ music: { enabled: true, volume: 0.42, ...extra } }) as Partial<Storyboard>;
+  fails(cli('brief', project('mood-bad', [{ id: 'c1', narration: 'One two.' }], music({ mood: 'loud' })).work), 'unknown mood "loud" in music.mood', 'music.mood');
+  fails(cli('brief', project('mood-chapter', [{ id: 'c1', narration: 'One two.', mood: 'sad' }]).work), 'unknown mood "sad" in chapter c1', 'chapter mood');
+  fails(cli('brief', project('seed-bad', [{ id: 'c1', narration: 'One two.' }], music({ seed: 1.5 })).work), 'music.seed 1.5 must be an integer', 'seed');
+  fails(cli('brief', project('file-missing', [{ id: 'c1', narration: 'One two.' }], music({ file: 'nope.mp3' })).work), 'music.file .*nope.mp3 is missing', 'file');
+  const off = cli('brief', project('file-off', [{ id: 'c1', narration: 'One two.' }], { music: { enabled: false, volume: 0.42, file: 'nope.mp3' } }).work);
+  ok(off, 'file with music off');
+  assert.match(off.stdout, /music.file is set but music.enabled is false/);
+  const { work } = project('file-track', [{ id: 'c1', narration: 'Nothing voiced yet.', mood: 'tense' }], music({ file: 'own.mp3' }));
+  assert.equal(spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=f=330:d=1', path.join(work, 'own.mp3')]).status, 0);
+  const run = cli('render', work, '--res', '320x180', '--fps', '10');
+  ok(run, 'render with own track');
+  assert.match(run.stdout, /own\.mp3 \(moods and seed ignored\)/);
   assert.ok(fs.statSync(path.join(work, 'draft', 'out.mp4')).size > 0);
 }
 

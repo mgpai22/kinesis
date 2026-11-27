@@ -1,0 +1,125 @@
+// Offline CLI checks on throwaway work dirs: symlinked fixed outputs and runtime dirs, caption display from the
+// current script, moved cues with and without failed-voice markers, silent drafts, reserved chapter ids.
+// Needs ffmpeg and Playwright Chromium.
+// Usage: bun scripts/cli-probe.ts
+import assert from 'node:assert/strict';
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fishTextHash } from '../src/tts.ts';
+import { spokenWords } from '../src/words.ts';
+import type { Storyboard } from '../src/types.ts';
+
+const CLI = path.join(import.meta.dir, '..', 'kinesis.ts');
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kinesis-cli-'));
+const cli = (...args: string[]) => spawnSync('bun', [CLI, ...args], { encoding: 'utf8' });
+const ok = (r: SpawnSyncReturns<string>, what: string) => assert.equal(r.status, 0, `${what}\n${r.stdout}\n${r.stderr}`);
+const fails = (r: SpawnSyncReturns<string>, msg: string, what: string) => {
+  assert.equal(r.status, 1, `${what} should fail\n${r.stdout}`);
+  assert.match(r.stderr, new RegExp(msg), what);
+};
+
+function project(name: string, chapters: { id: string; narration: string }[], extra: Partial<Storyboard> = {}) {
+  const work = path.join(root, name, 'work');
+  ok(cli('init', work), 'init');
+  const f = path.join(work, 'storyboard.json'), sb = JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard;
+  Object.assign(sb, extra, { chapters: chapters.map(c => ({ title: c.id, scene: 'scenes/01-hook.html', ...c })) });
+  fs.writeFileSync(f, JSON.stringify(sb));
+  return { work, sb };
+}
+// A take of `recorded` narration whose words carry `display` as stored by an older tts run; `audio` is its lavfi source.
+function take(work: string, sb: Storyboard, id: string, recorded: string, display: string[], audio = 'sine=f=220:r=48000') {
+  const norms = spokenWords(recorded), words = norms.map((text, k) => ({ t: 0.3 * k, end: 0.3 * k + 0.25, text, display: display[k] }));
+  const cues: Record<string, number> = {};
+  for (const m of recorded.matchAll(/\{(\w+)\}/g)) cues[m[1]!] = words[spokenWords(recorded.slice(0, m.index)).length]!.t;
+  const a = path.join(work, 'audio', id);
+  fs.mkdirSync(path.dirname(a), { recursive: true });
+  assert.equal(spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-t', '1.5', '-i', audio, '-ac', '1', `${a}.wav`]).status, 0);
+  fs.writeFileSync(`${a}.json`, JSON.stringify({ source: fishTextHash(recorded, sb.tone), words, cues, speech: 1.5, model: sb.model, voice: sb.voice }));
+  fs.writeFileSync(`${a}.hash`, 'fixture\n');
+}
+const plant = (victim: string, ...links: string[]) => {
+  fs.writeFileSync(victim, 'victim');
+  for (const l of links) { fs.mkdirSync(path.dirname(l), { recursive: true }); fs.symlinkSync(victim, l); }
+};
+const replaced = (victim: string, ...links: string[]) => {
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'victim', 'a write followed a planted symlink');
+  for (const l of links) assert.ok(fs.lstatSync(l).isFile(), `${l} is still a symlink`);
+};
+
+// Reserved ids name files the CLI writes for itself.
+for (const id of ['report', 'score-1440000']) fails(cli('brief', project(`reserved-${id}`, [{ id, narration: 'One two.' }]).work), 'reserved', id);
+
+// init refuses to copy the runtime through a symlinked work/runtime/ or a link inside it.
+{
+  const { work } = project('runtime-link', [{ id: 'c1', narration: 'One two.' }]);
+  const elsewhere = path.join(root, 'elsewhere'), rt = path.join(work, 'runtime');
+  fs.mkdirSync(elsewhere);
+  fs.rmSync(path.join(rt, 'katex'), { recursive: true });
+  fs.symlinkSync(elsewhere, path.join(rt, 'katex'));
+  fails(cli('init', work), 'symlink', 'linked runtime/katex');
+  fs.rmSync(rt, { recursive: true });
+  fs.symlinkSync(elsewhere, rt);
+  fails(cli('init', work), 'symlink', 'linked runtime/');
+  assert.deepEqual(fs.readdirSync(elsewhere), [], 'init copied through a symlink');
+}
+
+// A moved cue without a failure marker (a forced revoice that threw) still stops brief until tts reruns.
+{
+  const { work, sb } = project('moved', [{ id: 'c1', narration: '{a} one two three.' }]);
+  take(work, sb, 'c1', '{a} one two three.', []);
+  ok(cli('brief', work), 'unmoved cue');
+  const f = path.join(work, 'storyboard.json'), moved = JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard;
+  moved.chapters[0]!.narration = 'one {a} two three.';
+  fs.writeFileSync(f, JSON.stringify(moved));
+  fails(cli('brief', work), 'c1: cues changed since the last tts run; run tts', 'moved cue without failure marker');
+}
+
+// A failed revoice keeps the old take only while its cues sit where the script puts them.
+{
+  const { work, sb } = project('failed', [{ id: 'c1', narration: '{a} one two three.' }]);
+  take(work, sb, 'c1', '{a} one two three.', []);
+  fs.mkdirSync(path.join(work, 'audio', 'failed'));
+  fs.writeFileSync(path.join(work, 'audio', 'failed', 'c1.json'), '{}');
+  ok(cli('brief', work), 'unmoved cue with failure marker');
+  const f = path.join(work, 'storyboard.json'), moved = JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard;
+  moved.chapters[0]!.narration = 'one {a} two three.';
+  fs.writeFileSync(f, JSON.stringify(moved));
+  fails(cli('brief', work), 'last voice check failed', 'moved cue with failure marker');
+}
+
+// Silent drafts (no take anywhere) encode with and without music.
+for (const enabled of [false, true]) {
+  const { work } = project(`silent-${enabled}`, [{ id: 'c1', narration: 'Nothing voiced yet.' }], { music: { enabled, volume: 0.42 } });
+  ok(cli('render', work, '--res', '320x180', '--fps', '10'), `silent draft, music ${enabled}`);
+  assert.ok(fs.statSync(path.join(work, 'draft', 'out.mp4')).size > 0);
+}
+// An all-zero take skips loudnorm (NaN otherwise) and encodes with and without music.
+for (const enabled of [false, true]) {
+  const { work, sb } = project(`zero-${enabled}`, [{ id: 'c1', narration: 'One two.' }], { music: { enabled, volume: 0.42 } });
+  take(work, sb, 'c1', 'One two.', [], 'anullsrc=r=48000:cl=mono');
+  ok(cli('render', work, '--res', '320x180', '--fps', '10'), `all-zero take, music ${enabled}`);
+  assert.ok(fs.statSync(path.join(work, 'draft', 'out.mp4')).size > 0);
+}
+
+// Captions use the current script's punctuation over stale stored display; fixed outputs replace planted symlinks.
+{
+  const { work, sb } = project('captions', [{ id: 'c1', narration: 'Watch this — then move!' }], { title: 'Probe' });
+  take(work, sb, 'c1', 'Watch this — then move!', ['Watch', 'this', 'then', 'move!']);
+  const victim = path.join(root, 'victim.txt'), d = (...p: string[]) => path.join(work, ...p);
+  const links = [d('terms-prompt.md'), d('draft', 'captions.srt'), d('draft', 'timeline.json'), d('draft', 'narration.m4a'),
+    d('draft', 'video.mp4'), d('draft', 'out.mp4'), d('draft', 'caps', 'c1.srt'), d('draft', 'clips', 'c1.meta.json'),
+    path.join(work, '..', 'draft', 'Probe - draft.mp4'), d('frames', 'c1@0.5.png'), d('storyboard', 'storyboard.md'),
+    d('audit', 'draft', 'c1.report.json'), d('audit', 'draft', 'report.json')];
+  plant(victim, ...links);
+  ok(cli('terms', work), 'terms');
+  ok(cli('render', work, '--res', '320x180', '--fps', '10'), 'render');
+  assert.match(fs.readFileSync(d('draft', 'captions.srt'), 'utf8'), /this — then/);
+  ok(cli('frame', work, 'c1', '0.5', '--w', '320'), 'frame');
+  ok(cli('storyboard', work, '--jobs', '1'), 'storyboard');
+  ok(cli('audit', work, '--jobs', '1'), 'audit');
+  replaced(victim, ...links);
+}
+fs.rmSync(root, { recursive: true, force: true });
+console.log('cli-probe ok');

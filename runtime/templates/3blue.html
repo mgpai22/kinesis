@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>{{TITLE}}</title>
+<link rel="stylesheet" href="../runtime/base.css">
+<link rel="stylesheet" href="../runtime/katex/katex.min.css">
+<link rel="stylesheet" href="../runtime/3blue.css">
+<script src="../runtime/katex/katex.min.js"></script>
+<script src="../runtime/runtime.js"></script>
+<script src="../runtime/3blue.js"></script>
+</head>
+<body data-duration="8" data-chapter="{{N}}">
+<div id="stage">
+  <svg class="plane" id="plane"></svg>
+  <div class="abs" id="eq" style="left:120px;top:110px"></div>
+</div>
+<script>
+window.scene = V => {
+  const P = B.plane('#plane', { unit: 100 });
+  V.fadeIn(P.group, 0, 1.2);
+  const curve = B.plot(P, x => Math.sin(x), { color: B.C.BLUE });
+  V.draw(curve, V.cue('curve', 1.2), 2);
+  B.tex('#eq', 'f(x) = \\sin(x)', { color: B.C.BLUE });
+  B.write('#eq', V.cue('eq', 2.6), 1.2);
+};
+</script>
+</body></html>

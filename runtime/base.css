@@ -1,0 +1,84 @@
+/* kinesis base stage and plain diagram style.
+ * Stage is a fixed 1920x1080 canvas; runtime.js scales it to the viewport.
+ * Keep important content above y=930 for captions. */
+
+:root {
+  --bg: #101114;
+  --bg-2: #101114;
+  --panel: #1b1d22;
+  --line: #3a3d45;
+  --ink: #ECECEC;
+  --ink-2: #6b6f78;
+  --ink-3: #6b6f78;
+  --accent: #7c9cff;
+  --c1: #7c9cff;  /* primary concept */
+  --c2: #5fd4b4;  /* secondary concept */
+  --c3: #ffc861;  /* highlight / attention */
+  --c4: #ff7a8a;  /* error / contrast */
+  --c5: #c39bff;  /* tool / external */
+  --font: 'Inter', system-ui, 'Segoe UI', sans-serif;
+  --mono: 'JetBrains Mono', Consolas, monospace;
+}
+
+html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
+#stage {
+  position: absolute; left: 0; top: 0; width: 1920px; height: 1080px;
+  transform-origin: 0 0; overflow: hidden;
+  background: radial-gradient(1400px 900px at 50% 40%, var(--bg-2), var(--bg));
+  color: var(--ink); font-family: var(--font); font-size: 40px; line-height: 1.3;
+}
+#stage * { box-sizing: border-box; }
+.abs { position: absolute; }
+.center { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.title { font-size: 84px; font-weight: 700; letter-spacing: -0.02em; }
+.subtitle { font-size: 44px; color: var(--ink-2); font-weight: 500; }
+.label { font-size: 30px; color: var(--ink-2); }
+.mono { font-family: var(--mono); }
+.c1 { color: var(--c1); } .c2 { color: var(--c2); } .c3 { color: var(--c3); } .c4 { color: var(--c4); } .c5 { color: var(--c5); }
+
+/* --- components useful for explaining agents / systems --- */
+.card {
+  position: absolute; background: var(--panel); border: 2px solid var(--line);
+  border-radius: 22px; padding: 28px 34px; box-shadow: 0 20px 60px rgba(0,0,0,.35);
+}
+.node {
+  position: absolute; display: flex; align-items: center; justify-content: center; gap: 14px;
+  min-width: 220px; height: 110px; padding: 0 30px; border-radius: 20px;
+  background: var(--panel); border: 3px solid var(--c1); font-weight: 600; font-size: 34px;
+}
+.node.agent { border-color: var(--c1); }
+.node.tool  { border-color: var(--c5); border-style: dashed; }
+.node.data  { border-color: var(--c2); border-radius: 55px; }
+.node.user  { border-color: var(--c3); }
+.chip {
+  display: inline-flex; align-items: center; gap: 10px; padding: 8px 18px; border-radius: 999px;
+  background: rgba(124,156,255,.14); color: var(--c1); font-size: 26px; font-weight: 600;
+}
+.terminal {
+  position: absolute; background: #0a0c14; border: 2px solid var(--line); border-radius: 16px;
+  font-family: var(--mono); font-size: 26px; color: #cfd6ee; padding: 56px 28px 24px; white-space: pre;
+}
+.terminal::before {
+  content: ''; position: absolute; left: 22px; top: 20px; width: 14px; height: 14px; border-radius: 50%;
+  background: #ff6b6b; box-shadow: 24px 0 #ffd166, 48px 0 #4fd18b;
+}
+.bubble {
+  position: absolute; max-width: 760px; padding: 22px 28px; border-radius: 22px; font-size: 32px;
+  background: var(--panel); border: 2px solid var(--line);
+}
+svg.edges { position: absolute; inset: 0; width: 1920px; height: 1080px; overflow: visible; pointer-events: none; }
+svg.edges path, svg.edges line { stroke: var(--ink-3); stroke-width: 4; fill: none; }
+svg.edges .live { stroke: var(--c3); }
+.packet { position: absolute; width: 22px; height: 22px; border-radius: 50%; background: var(--c3);
+  box-shadow: 0 0 24px var(--c3); transform: translate(-50%, -50%); }
+
+/* --- runtime chrome --- */
+.vis-chip {
+  position: absolute; left: 72px; top: 56px; display: flex; align-items: center; gap: 18px;
+  font-size: 30px; font-weight: 600; color: var(--ink-2); opacity: 0; z-index: 50;
+}
+.vis-chip-n { font-family: var(--mono); color: var(--accent); font-size: 26px;
+  border: 2px solid currentColor; border-radius: 10px; padding: 2px 10px; }
+.vis-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 8px; background: rgba(255,255,255,.07); z-index: 50; }
+.vis-progress-fill { height: 100%; width: 0; background: var(--accent); }
+.vis-progress i { position: absolute; top: 0; width: 4px; height: 100%; background: var(--bg); }

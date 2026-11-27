@@ -1,0 +1,998 @@
+#!/usr/bin/env bun
+/// <reference lib="dom" />
+import { chromium, type Browser, type Page } from 'playwright';
+import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { once } from 'node:events';
+import { pathToFileURL } from 'node:url';
+import { DEFAULT_MODEL, DEFAULT_TONE, DEFAULT_VOICE, type Chapter, type Storyboard, type Take } from './src/types.ts';
+import { isSilent, spokenTokens } from './src/words.ts';
+import { fishTextHash, lintNarration, toFishText, voiceChapters } from './src/tts.ts';
+import { checkTerms, termPrompt } from './src/terms.ts';
+import { musicBed, duckFilter } from './src/music.ts';
+
+const HERE = import.meta.dir;
+const AUDIT_FPS = 4;
+type Options = Record<string, string | boolean | undefined>;
+type Profile = { w: number; h: number; fps: number; fmt: 'jpeg' | 'png'; q?: number; preset: string; crf: number; fpreset: string; fcrf: number; abr: string };
+type TimedChapter = Chapter & { index: number; D: number; offset: number; words: { t: number; text: string; display: string }[]; cues: Record<string, number>; speech: number; hasAudio: boolean; wav: string };
+type Timeline = { chs: TimedChapter[]; total: number };
+// clips/<id>.meta.json: the manifest of a chapter's current clip, replaced last. `clip` is an immutable
+// per-render file in clips/; `data` hashes the timeline data injected into the scene.
+type ClipMeta = { id: string; title: string; fps: number; w: number; h: number; frames: number; duration: number; offset: number; cues: Record<string, number>; total: number; data: string; clip: string; errors: string[]; rendered: string };
+type AuditFlag = { kind: string; sev: string; msg: string; a?: number; b?: number };
+type AuditMeta = { D: number; fps: number; cues: Record<string, number>; flags: AuditFlag[] };
+declare global {
+  interface Window { __CHAPTER: unknown; __ready: Promise<void>; __seek: (t: number) => void }
+}
+const PROFILES: Record<'draft' | 'final', Profile> = {
+  draft: { w: 854, h: 480, fps: 15, fmt: 'jpeg', q: 70, preset: 'ultrafast', crf: 28, fpreset: 'ultrafast', fcrf: 30, abr: '96k' },
+  final: { w: 1920, h: 1080, fps: 30, fmt: 'png', preset: 'veryfast', crf: 10, fpreset: 'slow', fcrf: 17, abr: '192k' },
+};
+const log = (...a: unknown[]) => console.log('[kinesis]', ...a);
+function die(m: unknown): never { console.error('[kinesis] ERROR:', m); process.exit(1); }
+const slugify = (s: string) => s.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').slice(0, 100).replace(/^-+|-+$/g, '') || 'concept';
+const safeName = (s: string) => s.replace(/[<>:"/\\|?*\x00-\x1f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120) || 'video';
+const r3 = (x: number) => Math.round(x * 1000) / 1000;
+const clock = (s: number) => { s = Math.max(0, s); const m = Math.floor(s / 60); return `${m}:${String(Math.floor(s % 60)).padStart(2, '0')}`; };
+const escapeHTML = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+const shq = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, SLUG = /^[a-z0-9][a-z0-9-]{0,99}$/;
+// Chapter ids that would name a file the CLI writes for itself (audit/<mode>/report.json, audio/score-<frames>.wav).
+const RESERVED = ['out', 'seg', 'final', 'draft', 'audio', 'failed', 'report'], RESERVED_RE = /^score-\d+$/;
+function inside(root: string, p: string) {
+  const r = path.relative(root, p);
+  return !!r && r !== '..' && !r.startsWith('..' + path.sep) && !path.isAbsolute(r);
+}
+const lexists = (p: string) => { try { fs.lstatSync(p); return true; } catch { return false; } };
+// Real path of p, or of its deepest existing ancestor while p does not exist yet; '' for a dangling symlink.
+function realExisting(p: string) {
+  while (!lexists(p)) p = path.dirname(p);
+  try { return fs.realpathSync(p); } catch { return ''; }
+}
+// p, after checking that it stays inside root once every existing component (symlinks included) is resolved.
+function within(root: string, p: string, what = p) {
+  const rr = realExisting(root), real = realExisting(p);
+  if (!inside(root, p) || !real || (real !== rr && !inside(rr, real))) die(`${what} resolves outside ${root}`);
+  return p;
+}
+const under = (root: string, ...parts: string[]) => within(root, path.join(root, ...parts));
+const option = (o: Options, key: string): string | undefined => {
+  const v = o[key];
+  if (v === true) die(`--${key} requires a value`);
+  return typeof v === 'string' ? v : undefined;
+};
+function parseArgs(argv: string[]) {
+  const pos: string[] = [], o: Options = {};
+  const flags: Record<string, true> = { plain: true, force: true, 'skip-audit': true, 'no-check': true, check: true, 'no-stitch': true, final: true, keep: true };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (!a.startsWith('--')) { pos.push(a); continue; }
+    const eq = a.indexOf('='), k = a.slice(2, eq < 0 ? undefined : eq);
+    if (eq >= 0) o[k] = a.slice(eq + 1);
+    else if (flags[k]) o[k] = true;
+    else {
+      const value = argv[++i];
+      if (!value || value.startsWith('--')) die(`--${k} requires a value`);
+      o[k] = value;
+    }
+  }
+  return { pos, o };
+}
+function run(cmd: string, args: string[], opts: { cwd?: string } = {}): Promise<{ out: string; err: string }> {
+  const { promise, resolve, reject } = Promise.withResolvers<{ out: string; err: string }>();
+  if (cmd === 'ffmpeg' && args[0] !== '-nostdin') args = ['-nostdin', ...args];
+  const p = spawn(cmd, args, { cwd: opts.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  let err = '', out = '';
+  p.stdout.on('data', d => (out += d));
+  p.stderr.on('data', d => (err += d));
+  p.on('error', reject);
+  p.on('close', code => code === 0 ? resolve({ out, err }) : reject(new Error(`${cmd} exited ${code}\n${err.slice(-3000)}`)));
+  return promise;
+}
+async function pool<T, R>(items: T[], n: number, fn: (item: T, index: number, worker: number) => Promise<R>) {
+  const res = new Array<R>(items.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(Math.floor(n), items.length)) }, async (_, wid) => {
+    while (i < items.length) { const k = i++; res[k] = await fn(items[k]!, k, wid); }
+  }));
+  return res;
+}
+function defaultJobs(mode = 'draft') {
+  const env = Number(process.env.KINESIS_JOBS);
+  if (Number.isFinite(env) && env > 0) return Math.max(1, Math.floor(env));
+  return Math.max(1, Math.min(8, Math.floor(os.cpus().length / 2), Math.floor(os.totalmem() / 2 ** 30 / (mode === 'final' ? 1.5 : 1))));
+}
+function readJSON<T>(f: string, fallback: T): T;
+function readJSON<T>(f: string): T | null;
+function readJSON<T>(f: string, fallback: T | null = null): T | null {
+  try { return JSON.parse(fs.readFileSync(f, 'utf8')) as T; } catch { return fallback; }
+}
+let outputRoot: string | undefined;
+function conceptRoot() { return path.resolve(outputRoot || process.env.KINESIS_OUT || path.join(os.homedir(), 'Videos', 'kinesis')); }
+function slugWorkDir(slug: string) { return path.join(conceptRoot(), slug, 'work'); }
+function workDir(arg: string | undefined) {
+  if (!arg) die('missing <slug|workdir>');
+  if (fs.existsSync(arg) && fs.statSync(arg).isDirectory() && fs.existsSync(path.join(arg, 'storyboard.json'))) return path.resolve(arg);
+  if (path.isAbsolute(arg) || arg.includes(path.sep)) die(`no storyboard.json in ${arg}`);
+  return slugWorkDir(slugify(arg));
+}
+function conceptDirOf(work: string, sb: Storyboard) {
+  return path.basename(work) === 'work' ? path.dirname(work) : path.join(conceptRoot(), sb.slug);
+}
+// A fresh name beside dst, keeping its extension so ffmpeg still picks the format. Writing there and renaming
+// over dst replaces a symlink planted at dst instead of following it.
+const tempFor = (dst: string) => { const ext = path.extname(dst); return path.join(path.dirname(dst), `.${path.basename(dst, ext)}.${randomUUID()}.tmp${ext}`); };
+function putFile(dst: string, data: string | Uint8Array) {
+  const tmp = tempFor(dst);
+  try { fs.writeFileSync(tmp, data, { flag: 'wx' }); fs.renameSync(tmp, dst); } finally { fs.rmSync(tmp, { force: true }); }
+}
+// ffmpeg `args` with a fresh output file appended, renamed over dst on success.
+async function ffmpegTo(dst: string, args: string[], opts: { cwd?: string } = {}) {
+  const tmp = tempFor(dst);
+  try { await run('ffmpeg', [...args, tmp], opts); fs.renameSync(tmp, dst); } finally { fs.rmSync(tmp, { force: true }); }
+}
+// Stage every file next to its destination, then rename them all into place.
+// ponytail: the renames run one at a time, so a failed later rename leaves earlier files published (it is
+// reported as an error); stage into one directory and swap it if mixed outputs ever matter.
+function install(pairs: [string, string][]) {
+  const staged: [string, string][] = [];
+  try {
+    for (const [src, dst] of pairs) {
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      const tmp = tempFor(dst); staged.push([tmp, dst]);
+      fs.copyFileSync(src, tmp, fs.constants.COPYFILE_EXCL);
+    }
+    for (const [tmp, dst] of staged) fs.renameSync(tmp, dst);
+  } finally { for (const [tmp] of staged) fs.rmSync(tmp, { force: true }); }
+}
+function copyDraftForReview(work: string, sb: Storyboard) {
+  const src = path.join(work, 'draft', 'out.mp4'); if (!fs.existsSync(src)) return;
+  const dst = path.join(under(conceptDirOf(work, sb), 'draft'), `${safeName(sb.title)} - draft.mp4`);
+  install([[src, dst]]);
+  log(`draft for review: ${dst}`);
+}
+function storyboardPairs(work: string, sb: Storyboard): [string, string][] {
+  const d = under(conceptDirOf(work, sb), 'storyboard'), name = safeName(sb.title);
+  return [[path.join(work, 'storyboard', 'storyboard.png'), path.join(d, `${name} - storyboard.png`)],
+    [path.join(work, 'storyboard', 'storyboard.md'), path.join(d, `${name} - script.md`)]];
+}
+function copyStoryboardForReview(work: string, sb: Storyboard) {
+  const pairs = storyboardPairs(work, sb).filter(([src]) => fs.existsSync(src));
+  if (!pairs.length) return;
+  install(pairs);
+  log(`storyboard for review: ${pairs[0]![1]}`);
+}
+// Absolute scene file of a chapter; scenes/ must stay inside work/ and the file inside scenes/, symlinks included.
+function scenePath(work: string, c: Chapter) {
+  const root = path.join(work, 'scenes'), file = path.resolve(work, c.scene || `scenes/${c.id}.html`);
+  if (!inside(root, file)) die(`${c.id}: scene ${c.scene} must be inside scenes/`);
+  within(work, root, 'scenes/');
+  return within(root, file, `${c.id}: scene ${c.scene}`);
+}
+function loadSB(work: string): Storyboard {
+  const f = path.join(work, 'storyboard.json');
+  if (!fs.existsSync(f)) die(`no storyboard.json in ${work} (run init first)`);
+  const sb = JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard;
+  sb.style ??= '3blue'; sb.voice ??= DEFAULT_VOICE; sb.model ??= DEFAULT_MODEL; sb.tone ??= DEFAULT_TONE;
+  sb.lead ??= 0.4; sb.tail ??= 0.9;
+  sb.chrome = { chapterTitle: true, progress: true, ...sb.chrome };
+  sb.captions = { burn: true, ...sb.captions };
+  sb.music = { enabled: sb.music?.enabled ?? true, volume: sb.music?.volume ?? 0.42 };
+  if (sb.style !== '3blue' && sb.style !== 'plain') die('storyboard style must be 3blue or plain');
+  if (typeof sb.slug !== 'string' || !SLUG.test(sb.slug)) die(`storyboard slug ${JSON.stringify(sb.slug)} must match ${SLUG}`);
+  if (!Array.isArray(sb.chapters) || !sb.chapters.length) die('storyboard must contain at least one chapter');
+  const seen = new Set<string>();
+  sb.chapters.forEach((c, i) => {
+    c.id ??= String(i + 1).padStart(2, '0');
+    if (typeof c.id !== 'string' || !ID.test(c.id)) die(`chapter id ${JSON.stringify(c.id)} must match ${ID}`);
+    if (RESERVED.includes(c.id) || RESERVED_RE.test(c.id)) die(`chapter id "${c.id}" is reserved (${RESERVED.join(', ')}, score-<n>)`);
+    if (seen.has(c.id)) die(`duplicate chapter id "${c.id}"`);
+    seen.add(c.id);
+    c.scene ||= `scenes/${c.id}.html`;
+    scenePath(work, c);
+    c.text = Array.isArray(c.narration) ? c.narration.join(' ') : (c.narration || '');
+  });
+  return sb;
+}
+const plainText = (t: string) => spokenTokens(t).map(w => w.display).join(' ');
+function timeline(work: string, sb: Storyboard, fps: number): Timeline {
+  let off = 0;
+  const chs = sb.chapters.map((c, index) => {
+    const aj = path.join(work, 'audio', `${c.id}.json`), wav = path.join(work, 'audio', `${c.id}.wav`);
+    const failed = fs.existsSync(path.join(work, 'audio', 'failed', `${c.id}.json`));
+    const failedMsg = `${c.id}: last voice check failed (see audio/failed/${c.id}.json); fix the narration or run tts`;
+    let words: TimedChapter['words'] = [], cues: Record<string, number> = {}, speech = 0, hasAudio = false;
+    // After a failed voice check only a committed take (its .hash is written last) counts.
+    const take = !isSilent(c.text) && fs.existsSync(aj) && fs.existsSync(wav) && (!failed || fs.existsSync(path.join(work, 'audio', `${c.id}.hash`)));
+    if (!take && failed && !isSilent(c.text)) die(failedMsg);
+    if (take) {
+      const a = JSON.parse(fs.readFileSync(aj, 'utf8')) as Take;
+      if (a.source !== fishTextHash(c.text, sb.tone)) die(`${c.id}: narration changed since the last tts run; run tts`);
+      // Moving a {cue} keeps the source hash; the stored cues count only while they sit where the script puts them.
+      const cueAt = toFishText(c.text, sb.tone).cueAt;
+      const same = Object.keys(a.cues).length === Object.keys(cueAt).length
+        && Object.entries(cueAt).every(([k, i]) => a.cues[k] === (a.words[i]?.t ?? a.words.at(-1)?.end ?? 0));
+      if (!same) die(failed ? failedMsg : `${c.id}: cues changed since the last tts run; run tts`);
+      // Current script punctuation wins when its words are the take's words; older takes may hold stale display.
+      const toks = spokenTokens(c.text), fresh = toks.length === a.words.length && toks.every((t, k) => t.norm === a.words[k]!.text);
+      words = a.words.map((w, k) => ({ t: r3(w.t + sb.lead), text: w.text, display: fresh ? toks[k]!.display : w.display ?? w.text }));
+      for (const [k, t] of Object.entries(a.cues)) cues[k] = r3(t + sb.lead);
+      speech = a.speech; hasAudio = true;
+    } else speech = spokenTokens(c.text).length / 2.6;
+    const raw = Math.max(c.min || 0, sb.lead + speech + sb.tail) + (c.hold || 0);
+    const D = Math.max(1, Math.round(raw * fps)) / fps;
+    const ch = { ...c, index, D, offset: off, words, cues, speech, hasAudio, wav };
+    off += D;
+    return ch;
+  });
+  return { chs, total: off };
+}
+function chapterData(sb: Storyboard, T: Timeline, ch: TimedChapter) {
+  return {
+    id: ch.id, title: ch.title, index: ch.index, count: T.chs.length, duration: ch.D, lead: sb.lead,
+    cues: ch.cues, words: ch.words.map(({ t, text }) => ({ t, text })), offsets: T.chs.map(c => c.offset), total: T.total,
+    style: sb.style, chrome: sb.chrome,
+  };
+}
+const dataHash = (sb: Storyboard, T: Timeline, ch: TimedChapter) => createHash('sha1').update(JSON.stringify(chapterData(sb, T, ch))).digest('hex');
+function readClip(outDir: string, id: string) {
+  const dir = path.join(outDir, 'clips'), m = readJSON<ClipMeta>(path.join(dir, `${id}.meta.json`));
+  const file = m?.clip ? path.join(dir, path.basename(m.clip)) : '';
+  return m && fs.existsSync(file) ? { m, file } : null;
+}
+// The manifest rename is the commit point; the previous clip is deleted afterwards, and failing to delete it only logs.
+function commitClip(clipDir: string, m: ClipMeta) {
+  const f = path.join(clipDir, `${m.id}.meta.json`), old = readJSON<ClipMeta>(f);
+  putFile(f, JSON.stringify(m, null, 2));
+  if (!old?.clip || old.clip === m.clip) return;
+  try { fs.rmSync(path.join(clipDir, path.basename(old.clip)), { force: true }); } catch (e) { log(`${m.id}: could not delete previous clip ${old.clip}: ${e instanceof Error ? e.message : e}`); }
+}
+// ---------------- init ----------------
+
+function sceneTemplate(style: Storyboard['style'], ch: Chapter, n: number) {
+  return fs.readFileSync(path.join(HERE, 'runtime', 'templates', `${style}.html`), 'utf8')
+    .replaceAll('{{TITLE}}', escapeHTML(ch.title)).replaceAll('{{N}}', String(n));
+}
+// init <slug> makes <root>/<slug>/work; init <path> (absolute or containing a separator) uses that path.
+function cmdInit(pos: string[], o: Options) {
+  const arg = pos[1] || 'concept', byPath = path.isAbsolute(arg) || arg.includes(path.sep);
+  const work = byPath ? path.resolve(arg) : slugWorkDir(slugify(arg));
+  const slug = slugify(byPath ? path.basename(path.basename(work) === 'work' ? path.dirname(work) : work) : arg);
+  const style = o.plain ? 'plain' : '3blue';
+  fs.mkdirSync(path.join(work, 'scenes'), { recursive: true });
+  const runtime = path.join(HERE, 'runtime'), dst = path.join(work, 'runtime');
+  // cpSync writes through symlinks at its destination, so a linked work/runtime/ (or anything in it) is refused.
+  if (lexists(dst)) {
+    if (fs.lstatSync(dst).isSymbolicLink()) die(`${dst} is a symlink; remove it and rerun init`);
+    for (const e of fs.readdirSync(dst, { recursive: true, encoding: 'utf8' })) {
+      if (fs.lstatSync(path.join(dst, e)).isSymbolicLink()) die(`${path.join(dst, e)} is a symlink; remove it and rerun init`);
+    }
+    log(`CAUTION: replacing files in ${dst} with the installed runtime; local edits there are lost`);
+  }
+  for (const entry of fs.readdirSync(runtime)) {
+    if (entry !== 'templates') fs.cpSync(path.join(runtime, entry), path.join(dst, entry), { recursive: true });
+  }
+  fs.cpSync(path.join(HERE, 'node_modules', 'katex', 'dist'), path.join(dst, 'katex'), { recursive: true });
+  const sbf = path.join(work, 'storyboard.json');
+  if (!fs.existsSync(sbf)) {
+    const sb: Storyboard = {
+      title: option(o, 'title') || slug.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase()),
+      slug, style, voice: DEFAULT_VOICE, model: DEFAULT_MODEL, tone: DEFAULT_TONE,
+      lead: 0.4, tail: 0.9, chrome: { chapterTitle: true, progress: true }, captions: { burn: true },
+      music: { enabled: true, volume: 0.42 },
+      chapters: [{ id: '01-hook', title: 'The question', scene: 'scenes/01-hook.html', visual: 'Describe what the viewer sees.',
+        narration: 'Replace this narration. Put {curve} cue markers where an animation should start.', text: '' }],
+    };
+    putFile(sbf, JSON.stringify(sb, null, 2));
+    putFile(path.join(work, 'scenes', '01-hook.html'), sceneTemplate(style, sb.chapters[0]!, 1));
+  }
+  log(`work dir: ${work}`);
+  log(`style: ${loadSB(work).style}`);
+  console.log(work);
+}
+function cmdScaffold(pos: string[]) {
+  const work = workDir(pos[1]), sb = loadSB(work);
+  sb.chapters.forEach((c, i) => {
+    const f = scenePath(work, c);
+    if (!fs.existsSync(f)) {
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      putFile(f, sceneTemplate(sb.style, c, i + 1));
+      log('created', path.relative(work, f));
+    }
+  });
+}
+function lint(sb: Storyboard) {
+  const errors = lintNarration(sb);
+  if (errors.length) die(errors.join('\n'));
+}
+function cmdTerms(pos: string[], o: Options) {
+  const work = workDir(pos[1]), sb = loadSB(work);
+  lint(sb);
+  if (o.check) {
+    const report = checkTerms(work, sb);
+    putFile(path.join(work, 'terms-report.json'), JSON.stringify(report, null, 2));
+    console.table({ status: report.pass ? 'PASS' : 'FAIL', words: report.words, terms: report.terms,
+      properNouns: report.properNouns, wordsPerTerm: report.wordsPerTerm, stale: report.stale });
+    if (!report.pass) die(report.reasons.join('\n'));
+    return;
+  }
+  const file = path.join(work, 'terms-prompt.md');
+  putFile(file, termPrompt(sb));
+  console.log(file);
+}
+async function cmdTts(pos: string[], o: Options) {
+  const work = workDir(pos[1]), sb = loadSB(work);
+  lint(sb);
+  if (!o['skip-audit']) {
+    const report = checkTerms(work, sb);
+    if (!report.pass) die(`${report.reasons.join('\n')}\nRun kinesis terms ${pos[1]} and complete terms.json, then run terms --check.`);
+  }
+  under(work, 'audio', 'failed');
+  await voiceChapters(work, sb, { force: !!o.force, model: option(o, 'model'), voice: option(o, 'voice'), check: !o['no-check'] }, log);
+  const T = timeline(work, sb, 30);
+  const cuesOut = Object.fromEntries(T.chs.map(c => [c.id, { duration: r3(c.D), cues: c.cues }]));
+  putFile(path.join(work, 'cues.json'), JSON.stringify(cuesOut, null, 2));
+  for (const c of T.chs) log(`${c.id}  ${c.D.toFixed(1)}s  ${JSON.stringify(c.cues)}`);
+  log(`total ${clock(T.total)}  (cue times include the ${sb.lead}s lead-in) -> cues.json`);
+}
+
+// ---------------- render ----------------
+async function launch() {
+  return chromium.launch({ headless: true, args: ['--force-color-profile=srgb', '--disable-lcd-text', '--font-render-hinting=none'] });
+}
+async function openScene(browser: Browser, work: string, sb: Storyboard, T: Timeline, ch: TimedChapter, w: number, h: number, errors: string[]) {
+  const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
+  const page = await ctx.newPage();
+  page.on('pageerror', e => errors.push(`${ch.id}: ${e.message}`));
+  page.on('console', m => { if (m.type() === 'error') errors.push(`${ch.id}: console: ${m.text()}`); });
+  await page.addInitScript(d => { window.__CHAPTER = d; }, chapterData(sb, T, ch));
+  const file = scenePath(work, ch);
+  if (!fs.existsSync(file)) throw new Error(`scene missing: ${file}`);
+  await page.goto(pathToFileURL(file).href, { waitUntil: 'load', timeout: 60000 });
+  await page.evaluate(() => window.__ready);
+  return { ctx, page };
+}
+
+// Render frames [f0, f1) of a chapter into `out`. Scenes are pure functions of t, so any frame
+// range can be rendered independently and the pieces stream-copied together.
+async function renderSegment(browser: Browser, work: string, sb: Storyboard, T: Timeline, ch: TimedChapter, prof: Profile, f0: number, f1: number, out: string, errors: string[]) {
+  const { ctx, page } = await openScene(browser, work, sb, T, ch, prof.w, prof.h, errors);
+  const cdp = await ctx.newCDPSession(page);
+  const ff = spawn('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(prof.fps),
+    '-c:v', prof.fmt === 'png' ? 'png' : 'mjpeg', '-i', '-',
+    '-vf', 'scale=in_range=full:out_range=tv,format=yuv420p',
+    '-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-r', String(prof.fps), out]);
+  let ffErr = '';
+  ff.stderr.on('data', d => (ffErr += d));
+  const { promise: done, resolve, reject } = Promise.withResolvers<void>();
+  ff.on('error', reject);
+  ff.on('close', c => c === 0 ? resolve() : reject(new Error(`ffmpeg encode ${ch.id}: ${ffErr}`)));
+  for (let i = f0; i < f1; i++) {
+    await page.evaluate(t => window.__seek(t), i / prof.fps);
+    const { data } = await cdp.send('Page.captureScreenshot', {
+      format: prof.fmt, ...(prof.fmt === 'jpeg' ? { quality: prof.q } : {}), optimizeForSpeed: true,
+    });
+    if (!ff.stdin.write(Buffer.from(data, 'base64'))) await once(ff.stdin, 'drain');
+  }
+  ff.stdin.end();
+  await done;
+  await ctx.close();
+  return out;
+}
+
+// Render chapters as a flat list of segments spread over `jobs` workers, each with its own browser.
+// Longest segments go first (LPT scheduling) so one long chapter can't become the tail.
+async function renderChapters(work: string, sb: Storyboard, T: Timeline, todo: TimedChapter[], prof: Profile, outDir: string, jobs: number, segSec: number) {
+  const clipDir = within(work, path.join(outDir, 'clips')), segDir = within(work, path.join(outDir, 'seg'));
+  fs.mkdirSync(clipDir, { recursive: true }); fs.mkdirSync(segDir, { recursive: true });
+  const segF = Math.max(prof.fps * 4, Math.round(segSec * prof.fps));
+  const tasks: { ch: TimedChapter; f0: number; f1: number; out: string }[] = [];
+  const perCh: Record<string, { ch: TimedChapter; N: number; gen: string; parts: string[]; errors: string[]; done: boolean }> = {};
+  for (const ch of todo) {
+    const N = Math.round(ch.D * prof.fps);
+    const k = N > segF * 1.4 ? Math.ceil(N / segF) : 1;           // don't split short chapters
+    // A fresh name per render, so competing renders of one chapter never write the same file.
+    const gen = `${ch.id}.${Date.now().toString(36)}${randomUUID().slice(0, 8)}`;
+    perCh[ch.id] = { ch, N, gen, parts: [], errors: [], done: false };
+    for (let s = 0; s < k; s++) {
+      const f0 = Math.round(s * N / k), f1 = Math.round((s + 1) * N / k);
+      const out = k === 1 ? path.join(clipDir, `${gen}.mp4`) : path.join(segDir, `${gen}.${String(s).padStart(3, '0')}.mp4`);
+      perCh[ch.id]!.parts.push(out);
+      tasks.push({ ch, f0, f1, out });
+    }
+  }
+  tasks.sort((a, b) => (b.f1 - b.f0) - (a.f1 - a.f0));
+  log(`  ${tasks.length} segment(s) over ${Math.min(jobs, tasks.length)} worker(s), ~${segSec}s each`);
+  const browsers: Browser[] = [];
+  const t0 = Date.now();
+  try {
+    try {
+      await pool(tasks, jobs, async (t, _, wid) => {
+        browsers[wid] ??= await launch();
+        await renderSegment(browsers[wid]!, work, sb, T, t.ch, prof, t.f0, t.f1, t.out, perCh[t.ch.id]!.errors);
+      });
+    } finally { await Promise.all(browsers.filter(Boolean).map(b => b.close())); }
+    // Join segments into the new clip, then replace the chapter's manifest last: a reader sees the old
+    // clip with its own meta, or the new clip with its own meta, never a mix.
+    await pool(Object.values(perCh), jobs, async P => {
+      const { ch, gen } = P;
+      if (P.parts.length > 1) {
+        const list = path.join(segDir, `${gen}.txt`);
+        fs.writeFileSync(list, P.parts.map(f => `file '${path.basename(f)}'`).join('\n'));
+        await run('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', path.join(clipDir, `${gen}.mp4`)], { cwd: segDir });
+      }
+      commitClip(clipDir, { id: ch.id, title: ch.title, fps: prof.fps, w: prof.w, h: prof.h, frames: P.N, duration: r3(ch.D), offset: r3(ch.offset),
+        cues: ch.cues, total: r3(T.total), data: dataHash(sb, T, ch), clip: `${gen}.mp4`, errors: P.errors, rendered: new Date().toISOString() });
+      P.done = true;
+      log(`  ${ch.id}: ${P.N} frames${P.parts.length > 1 ? ` (${P.parts.length} segments)` : ''}`);
+    });
+  } finally {
+    for (const P of Object.values(perCh)) {
+      for (const f of P.parts) if (f !== path.join(clipDir, `${P.gen}.mp4`)) fs.rmSync(f, { force: true });
+      fs.rmSync(path.join(segDir, `${P.gen}.txt`), { force: true });
+      if (!P.done) fs.rmSync(path.join(clipDir, `${P.gen}.mp4`), { force: true });
+    }
+  }
+  log(`  rendered in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  return Object.values(perCh).flatMap(P => P.errors);
+}
+
+// only = a chapter object -> that chapter's lines with chapter-relative times (for per-chapter burn-in)
+function buildCaptions(T: Timeline, only: TimedChapter | null = null) {
+  const lines: { ch: TimedChapter; toks: string[]; t0: number; tl: number }[] = [];
+  for (const ch of T.chs) {
+    if (!ch.hasAudio || (only && ch.id !== only.id)) continue;
+    const chLines: typeof lines = [];
+    let cur: TimedChapter['words'] = [];
+    const text = () => cur.map(w => w.display).join(' ');
+    const flush = () => { if (cur.length) chLines.push({ ch, toks: cur.map(w => w.display), t0: cur[0]!.t, tl: cur.at(-1)!.t }); cur = []; };
+    for (const w of ch.words) {
+      if (cur.length && ((text() + ' ' + w.display).length > 42 || w.t - cur[0]!.t > 4.2)) flush();
+      cur.push(w);
+      if (/[.?!;:]["'”’)\]]*$/.test(w.display) || (/[,—–]["'”’)\]]*$/.test(w.display) && text().length > 22)) flush();
+    }
+    flush();
+    // A line that starts under 0.3 s after the previous one cannot show on its own: merge it into that one.
+    for (const l of chLines) {
+      const p = lines.at(-1);
+      if (p?.ch === ch && l.t0 - p.t0 < 0.3) { p.toks.push(...l.toks); p.tl = Math.max(p.tl, l.tl); } else lines.push(l);
+    }
+  }
+  const fmt = (s: number) => { const ms = Math.round(s * 1000); const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60, sec = Math.floor(ms / 1000) % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')},${String(ms % 1000).padStart(3, '0')}`; };
+  let srt = '', n = 0;
+  lines.forEach((l, i) => {
+    const off = only ? 0 : l.ch.offset;
+    const start = off + l.t0, chEnd = off + l.ch.D - 0.05;
+    const following = lines[i + 1];
+    const next = following?.ch === l.ch ? off + following.t0 - 0.04 : chEnd;
+    let end = Math.min(off + l.tl + 0.75, chEnd);
+    if (next - end < 0.6) end = next;
+    end = Math.min(Math.max(end, start + 0.6), next, chEnd);
+    if (Math.round(end * 1000) <= Math.round(start * 1000)) return;   // no room left in the chapter
+    srt += `${++n}\n${fmt(start)} --> ${fmt(end)}\n${l.toks.join(' ')}\n\n`;
+  });
+  return srt;
+}
+function buildChapters(sb: Storyboard, T: Timeline) {
+  const esc = (s: string) => s.replace(/([=;#\\\n])/g, '\\$1');
+  let m = `;FFMETADATA1\ntitle=${esc(sb.title)}\n`;
+  T.chs.forEach((c, i) => {
+    m += `\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=${Math.round(c.offset * 1000)}\nEND=${Math.round((c.offset + c.D) * 1000)}\ntitle=${esc(`${String(i + 1).padStart(2, '0')} · ${c.title}`)}\n`;
+  });
+  return m;
+}
+
+function renderOpts(o: Options, mode: 'draft' | 'final') {
+  const prof = { ...PROFILES[mode] };
+  if (o.fps) prof.fps = Number(o.fps);
+  if (!Number.isFinite(prof.fps) || prof.fps <= 0) die('--fps must be positive');
+  if (o.res) {
+    const [w, h] = String(o.res).split('x').map(Number);
+    if (!w || !h || !Number.isInteger(w) || !Number.isInteger(h) || w < 2 || h < 2) die('--res requires positive integer dimensions, such as 1920x1080');
+    prof.w = w; prof.h = h;
+  }
+  const jobs = Number(o.jobs) || defaultJobs(mode);
+  const segSec = Number(o.seg) || (mode === 'final' ? 12 : 20);
+  if (!Number.isInteger(jobs) || jobs < 1) die('--jobs must be a positive integer');
+  if (!Number.isFinite(segSec) || segSec <= 0) die('--seg must be positive');
+  return { prof, jobs, segSec };
+}
+
+async function cmdRender(pos: string[], o: Options) {
+  const work = workDir(pos[1]); const sb = loadSB(work);
+  const mode = o.final ? 'final' : 'draft';
+  const { prof, jobs, segSec } = renderOpts(o, mode);
+  const outDir = under(work, mode); fs.mkdirSync(outDir, { recursive: true });
+  const T = timeline(work, sb, prof.fps);
+  const missing = T.chs.filter(c => !c.hasAudio && !isSilent(c.text));
+  if (missing.length) log(`NOTE: no TTS for ${missing.map(c => c.id).join(', ')}. Run tts first (durations are estimates)`);
+  const only = o.only ? String(o.only).split(',') : null;
+  if (only) { const bad = only.filter(id => !T.chs.some(c => c.id === id)); if (bad.length) die(`no chapter(s): ${bad.join(', ')}`); }
+  const todo = T.chs.filter(c => !only || only.includes(c.id));
+  log(`render ${mode}: ${prof.w}x${prof.h}@${prof.fps}  ${todo.length}/${T.chs.length} chapters  jobs=${jobs}  total ${clock(T.total)}`);
+  const errors = await renderChapters(work, sb, T, todo, prof, outDir, jobs, segSec);
+  if (errors.length) { log(`SCENE ERRORS (${errors.length}):`); errors.slice(0, 20).forEach(e => log('  ' + e)); }
+  if (o['no-stitch']) { log(`--no-stitch: chapter clips only (${todo.map(c => c.id).join(', ')}); run \`stitch\` when all chapters are done`); return; }
+  await stitch(work, sb, mode, prof, jobs);
+}
+
+// Join chapter clips + narration + captions + chapter markers. Checks every clip was rendered from
+// the current timeline data (a TTS or cue change after a clip was rendered would desync it).
+async function stitch(work: string, sb: Storyboard, mode: 'draft' | 'final', prof: Profile, jobs: number) {
+  const outDir = under(work, mode);
+  const T = timeline(work, sb, prof.fps);
+  const missing = [], stale = [], clips: Record<string, string> = {}, errors: string[] = [];
+  for (const c of T.chs) {
+    const r = readClip(outDir, c.id);
+    if (!r) missing.push(c.id);
+    else if (r.m.fps !== prof.fps || r.m.w !== prof.w || r.m.h !== prof.h || r.m.data !== dataHash(sb, T, c)) stale.push(c.id);
+    else { clips[c.id] = r.file; errors.push(...r.m.errors); }
+  }
+  const again = (ids: string[]) => `render ${shq(work)}${mode === 'final' ? ' --final' : ''} --fps ${prof.fps} --res ${prof.w}x${prof.h} --only ${ids.join(',')} --no-stitch`;
+  if (missing.length) die(`not rendered yet: ${missing.join(', ')} (${again(missing)})`);
+  if (stale.length) die(`stale clips (timing, cues, words or resolution changed since render): ${stale.join(', ')} (${again(stale)})`);
+  putFile(path.join(outDir, 'errors.json'), JSON.stringify(errors, null, 2));
+  await assemble(work, sb, T, prof, mode, outDir, clips, jobs);
+}
+
+async function cmdStitch(pos: string[], o: Options) {
+  const work = workDir(pos[1]); const sb = loadSB(work);
+  const mode = o.final ? 'final' : 'draft';
+  const { prof, jobs } = renderOpts(o, mode);
+  const first = readClip(path.join(work, mode), sb.chapters[0]!.id)?.m;
+  if (first) Object.assign(prof, { fps: first.fps, w: first.w, h: first.h });
+  await stitch(work, sb, mode, prof, jobs);
+}
+
+// True unless the WAV's data chunk is all zero bytes (integer and float silence alike); true if no data chunk is found.
+function hasSignal(wav: string) {
+  const b = fs.readFileSync(wav);
+  for (let p = 12; p + 8 <= b.length; p += 8 + b.readUInt32LE(p + 4) + (b.readUInt32LE(p + 4) & 1)) {
+    if (b.toString('latin1', p, p + 4) === 'data') return b.subarray(p + 8).some(x => x !== 0);
+  }
+  return true;
+}
+// ponytail: fixed intermediate names in <mode>/ (enc/, caps/, voice.wav, narration.m4a, video.mp4), so two stitch runs
+// on one work dir race; one writer per work dir. Use per-run names if concurrent stitches are needed.
+async function assemble(work: string, sb: Storyboard, T: Timeline, prof: Profile, mode: 'draft' | 'final', outDir: string, clips: Record<string, string>, jobs: number) {
+  // Everything here is fanned out: the narration mix (loudnorm) runs while every chapter is
+  // caption-burned + encoded in parallel; the encoded chapters are then stream-copied together
+  // and muxed without another video encode.
+  const style = 'FontName=Segoe UI Semibold,FontSize=15,PrimaryColour=&H00FFFFFF,OutlineColour=&H8C000000,BackColour=&H8C000000,BorderStyle=3,Outline=5,Shadow=0,MarginV=16,Alignment=2';
+  putFile(path.join(outDir, 'captions.srt'), buildCaptions(T));
+  putFile(path.join(outDir, 'chapters.txt'), buildChapters(sb, T));
+  putFile(path.join(outDir, 'timeline.json'), JSON.stringify({ fps: prof.fps, total: T.total,
+    chapters: T.chs.map(c => ({ id: c.id, title: c.title, offset: r3(c.offset), duration: r3(c.D), cues: c.cues })) }, null, 2));
+  const hasSubs = fs.statSync(path.join(outDir, 'captions.srt')).size > 0;
+  const burn = sb.captions?.burn !== false && hasSubs;
+
+  // 1. narration track: each chapter's speech delayed by lead and padded to the exact chapter length
+  const inputs: string[] = [], filt: string[] = [];
+  T.chs.forEach((c, i) => {
+    if (c.hasAudio) inputs.push('-i', c.wav);
+    else inputs.push('-f', 'lavfi', '-t', String(c.D), '-i', 'anullsrc=r=48000:cl=mono');
+    filt.push(`[${i}:a]aresample=48000,aformat=channel_layouts=mono,adelay=${Math.round(sb.lead * 1000)}:all=1,apad=whole_dur=${c.D},atrim=0:${c.D},asetpts=N/SR/TB[a${i}]`);
+  });
+  // loudnorm turns an all-zero track into NaN, which AAC rejects: a mix whose takes hold no nonzero sample goes through as is.
+  const loud = T.chs.some(c => c.hasAudio && hasSignal(c.wav)) ? ',loudnorm=I=-16:TP=-1.5:LRA=11' : '';
+  filt.push(`${T.chs.map((_, i) => `[a${i}]`).join('')}concat=n=${T.chs.length}:v=0:a=1${loud},aresample=48000[out]`);
+  const ts = Date.now(), lap = (s: string) => log(`  ${s} ${((Date.now() - ts) / 1000).toFixed(1)}s`);
+  const audioJob = (async () => {
+    // Normalize the voice before ducking. The music does not pass through loudnorm.
+    if (sb.music.enabled) {
+      under(work, 'audio');
+      const narration = path.join(outDir, 'voice.wav');
+      await ffmpegTo(narration, ['-y', '-loglevel', 'error', ...inputs, '-filter_complex', filt.join(';'), '-map', '[out]', '-c:a', 'pcm_s16le']);
+      const score = await musicBed(work, T.total);
+      await ffmpegTo(path.join(outDir, 'narration.m4a'), ['-y', '-loglevel', 'error', '-i', narration, '-i', score, '-filter_complex', duckFilter(T.total, sb.music.volume),
+        '-map', '[out]', '-c:a', 'aac', '-aac_coder', 'fast', '-b:a', prof.abr]);
+    } else await ffmpegTo(path.join(outDir, 'narration.m4a'), ['-y', '-loglevel', 'error', ...inputs, '-filter_complex', filt.join(';'), '-map', '[out]',
+      '-c:a', 'aac', '-aac_coder', 'fast', '-b:a', prof.abr]);
+    lap('voice loudnorm + music mix + aac');
+  })();
+
+  // 2. per-chapter delivery encode (captions burned with chapter-relative SRTs), in parallel
+  const encDir = within(work, path.join(outDir, 'enc')), capDir = within(work, path.join(outDir, 'caps'));
+  fs.mkdirSync(encDir, { recursive: true }); fs.mkdirSync(capDir, { recursive: true });
+  const workers = Math.max(1, Math.min(T.chs.length, jobs, Math.ceil(os.cpus().length / 3)));
+  const threads = Math.max(1, Math.floor(os.cpus().length / workers));
+  const videoJob = pool(T.chs, workers, async c => {
+    const srt = burn ? buildCaptions(T, c) : '';
+    const vf = ['format=yuv420p'];
+    if (srt) { putFile(path.join(capDir, `${c.id}.srt`), srt); vf.unshift(`subtitles=caps/${c.id}.srt:force_style='${style}'`); }
+    await ffmpegTo(path.join(encDir, `${c.id}.mp4`), ['-y', '-loglevel', 'error', '-i', clips[c.id]!, '-vf', vf.join(','), '-c:v', 'libx264', '-preset', prof.fpreset,
+      '-crf', String(prof.fcrf), '-threads', String(threads), '-r', String(prof.fps)], { cwd: outDir });
+  }).then(() => {
+    putFile(path.join(encDir, 'concat.txt'), T.chs.map(c => `file '${c.id}.mp4'`).join('\n'));
+    lap('chapter encodes' + (burn ? ' + caption burn' : ''));
+    return ffmpegTo(path.join(outDir, 'video.mp4'), ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', 'enc/concat.txt', '-c', 'copy'], { cwd: outDir });
+  });
+  await Promise.all([audioJob, videoJob]);
+
+  // 3. mux: video (copy), narration, soft caption track, chapter markers
+  const args = ['-y', '-loglevel', 'error', '-i', 'video.mp4', '-i', 'narration.m4a', '-f', 'ffmetadata', '-i', 'chapters.txt'];
+  if (hasSubs) args.push('-i', 'captions.srt');
+  args.push('-map', '0:v', '-map', '1:a');
+  if (hasSubs) args.push('-map', '3:s');
+  args.push('-map_metadata', '2', '-map_chapters', '2', '-c:v', 'copy', '-c:a', 'copy');
+  if (hasSubs) args.push('-c:s', 'mov_text', '-metadata:s:s:0', 'language=eng', '-metadata:s:s:0', 'title=English');
+  args.push('-metadata', `title=${sb.title}`, '-movflags', '+faststart');
+  await ffmpegTo(path.join(outDir, 'out.mp4'), args, { cwd: outDir });
+  fs.rmSync(encDir, { recursive: true, force: true });
+  log(`${mode} video: ${path.join(outDir, 'out.mp4')}  (${clock(T.total)}, ${T.chs.length} chapters)`);
+  if (mode === 'draft') copyDraftForReview(work, sb);
+}
+
+// ---------------- frame (quick look while authoring) ----------------
+async function cmdFrame(pos: string[], o: Options) {
+  const work = workDir(pos[1]); const sb = loadSB(work);
+  const id = pos[2]; const times = pos.slice(3).map(Number);
+  const T = timeline(work, sb, 30);
+  const ch = T.chs.find(c => c.id === id) || die(`no chapter ${id}`);
+  const ts = times.length ? times : [0.25, 0.5, 0.75].map(f => r3(f * ch.D));
+  const dir = under(work, 'frames'); fs.mkdirSync(dir, { recursive: true });
+  const errors: string[] = [];
+  const browser = await launch();
+  const w = Number(o.w) || 1280;
+  const { ctx, page } = await openScene(browser, work, sb, T, ch, w, Math.round(w * 9 / 16), errors);
+  for (const t of ts) {
+    await page.evaluate(t => window.__seek(t), t);
+    const f = path.join(dir, `${id}@${t}.png`);
+    putFile(f, await page.screenshot());
+    console.log(f);
+  }
+  await ctx.close(); await browser.close();
+  errors.forEach(e => log('SCENE ERROR ' + e));
+}
+
+// ---------------- storyboard ----------------
+async function cmdStoryboard(pos: string[], o: Options) {
+  const work = workDir(pos[1]); const sb = loadSB(work);
+  const errors = await storyboard(work, sb, 30, Number(o.jobs) || defaultJobs() + 2);
+  errors.forEach(e => log('SCENE ERROR ' + e));
+  copyStoryboardForReview(work, sb);
+}
+// Writes work/storyboard/storyboard.{png,md} with times at `fps`; returns scene errors.
+async function storyboard(work: string, sb: Storyboard, fps: number, jobs: number) {
+  const T = timeline(work, sb, fps);
+  const dir = under(work, 'storyboard'); fs.mkdirSync(dir, { recursive: true });
+  const errors: string[] = [];
+  const browser = await launch();
+  const thumbs: Record<string, { t: number; src: string }[]> = {};
+  await pool(T.chs, jobs, async ch => {
+    const ts = (ch.keyframes || [0.2, 0.55, 0.9]).map(f => (f <= 1 ? f * ch.D : f));
+    thumbs[ch.id] = [];
+    try {
+      const { ctx, page } = await openScene(browser, work, sb, T, ch, 960, 540, errors);
+      for (const t of ts) {
+        await page.evaluate(t => window.__seek(t), t);
+        const b = await page.screenshot({ type: 'jpeg', quality: 82 });
+        thumbs[ch.id]!.push({ t, src: 'data:image/jpeg;base64,' + b.toString('base64') });
+      }
+      await ctx.close();
+    } catch (e) { errors.push(`${ch.id}: ${e instanceof Error ? e.message : String(e)}`); }
+  });
+  const esc = escapeHTML;
+  const narr = (t: string) => esc(t).replace(/\{pause:(\d+)\}/g, '<span class="pause">pause $1ms</span>').replace(/\{([\w-]+)\}/g, '<span class="cue">$1</span>');
+  const is3b = sb.style === '3blue';
+  const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+    body{margin:0;background:#0d0f17;color:#e8eaf2;font-family:Inter,Segoe UI,sans-serif;width:1800px}
+    header{padding:56px 64px 28px;border-bottom:1px solid #22263a}
+    h1{margin:0;font-size:52px;letter-spacing:-.02em} .meta{margin-top:12px;color:#8d94b0;font-size:22px}
+    .tag{display:inline-block;margin-left:12px;padding:3px 12px;border-radius:99px;font-size:18px;background:${is3b ? '#1C758A' : '#2b3460'};color:#fff;vertical-align:middle}
+    .row{display:grid;grid-template-columns:240px 1fr 520px;gap:32px;padding:32px 64px;border-bottom:1px solid #1b1f30}
+    .n{font-family:'JetBrains Mono';color:${is3b ? '#58C4DD' : '#7c9cff'};font-size:22px} .t{font-size:28px;font-weight:700;margin:6px 0 10px}
+    .time{font-family:'JetBrains Mono';color:#8d94b0;font-size:18px}
+    .thumbs{display:grid;grid-template-columns:repeat(3,1fr);gap:12px} .thumbs figure{margin:0}
+    .thumbs img{width:100%;border-radius:8px;border:1px solid #262b40;display:block} figcaption{font-family:'JetBrains Mono';font-size:15px;color:#6f7694;margin-top:6px}
+    .narr{font-size:20px;line-height:1.55;color:#d4d8e8} .vis{margin-top:14px;font-size:17px;color:#8d94b0;line-height:1.5}
+    .vis b{color:#b9bfd6} .cue{font-family:'JetBrains Mono';font-size:14px;background:#3a3216;color:#ffd866;border-radius:5px;padding:1px 6px;margin:0 2px}
+    .pause{font-size:13px;color:#6f7694}
+  </style></head><body>
+  <header><h1>${esc(sb.title)}<span class="tag">${sb.style}</span></h1>
+  <div class="meta">${T.chs.length} chapters · ${clock(T.total)} · voice: ${esc(sb.voice || 'default')}${T.chs.some(c => !c.hasAudio) ? ' · durations estimated (no TTS yet)' : ''}</div></header>
+  ${T.chs.map((c, i) => `<section class="row"><div><div class="n">${String(i + 1).padStart(2, '0')}</div><div class="t">${esc(c.title)}</div>
+    <div class="time">${clock(c.offset)} – ${clock(c.offset + c.D)} · ${c.D.toFixed(1)}s</div></div>
+    <div class="thumbs">${(thumbs[c.id] || []).map(k => `<figure><img src="${k.src}"><figcaption>t=${k.t.toFixed(1)}s</figcaption></figure>`).join('')}</div>
+    <div><div class="narr">${narr(c.text)}</div>${c.visual ? `<div class="vis"><b>Visual:</b> ${esc(c.visual)}</div>` : ''}</div></section>`).join('')}
+  </body></html>`;
+  const page = await browser.newPage({ viewport: { width: 1800, height: 300 } });
+  await page.setContent(html, { waitUntil: 'networkidle' }).catch(() => {});
+  putFile(path.join(dir, 'storyboard.png'), await page.screenshot({ fullPage: true }));
+  await browser.close();
+  // markdown script / study notes
+  let md = `# ${sb.title}\n\n${T.chs.length} chapters · ${clock(T.total)}${is3b ? ' · 3Blue1Brown style' : ''}\n\n`;
+  T.chs.forEach((c, i) => {
+    md += `## ${String(i + 1).padStart(2, '0')} · ${c.title}  \`${clock(c.offset)}–${clock(c.offset + c.D)}\`\n\n${plainText(c.text)}\n\n`;
+    if (c.visual) md += `*Visual:* ${c.visual}\n\n`;
+    if (c.takeaway) md += `> **Takeaway:** ${c.takeaway}\n\n`;
+  });
+  putFile(path.join(dir, 'storyboard.md'), md);
+  log(`storyboard: ${path.join(dir, 'storyboard.png')}`);
+  return errors;
+}
+
+// ---------------- audit ----------------
+// Per chapter: long-exposure motion stitch (changed pixels coloured by time), motion heatmap,
+// keyframe grid, motion-energy timeline with cues; flags static stretches, hard jumps,
+// and content inside the caption safe zone. Audits the caption-free stitched video.
+const AUDIT_PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
+ body{margin:0;background:#0d0f17;color:#e8eaf2;font-family:Segoe UI,sans-serif;width:1640px}
+ .wrap{padding:28px 32px} h2{margin:0 0 4px;font-size:30px} .sub{color:#8d94b0;font-size:17px;margin-bottom:14px}
+ .flags{margin:0 0 14px;padding:0;list-style:none;font-size:17px} .flags li{padding:4px 0} .warn{color:#ffd866} .bad{color:#ff7a8a} .ok{color:#5fd4b4}
+ .pair{display:grid;grid-template-columns:1fr 1fr;gap:16px} .pair figure{margin:0} canvas,img{width:100%;display:block;border-radius:6px;border:1px solid #262b40}
+ figcaption{font-size:15px;color:#8d94b0;margin:6px 0 10px} .grid{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-top:10px}
+ .grid figcaption{font-family:Consolas;font-size:13px;margin:3px 0 0}
+</style></head><body><div class="wrap" id="root"></div></body></html>`;
+
+async function auditInPage(page: Page, frames: string[], W: number, H: number, meta: AuditMeta) {
+  return page.evaluate(async ({ frames, W, H, meta }) => {
+    const imgs = await Promise.all(frames.map(src => {
+      const { promise, resolve, reject } = Promise.withResolvers<HTMLImageElement>();
+      const i = new Image(); i.onload = () => resolve(i); i.onerror = () => reject(new Error('Cannot decode audit frame')); i.src = src;
+      return promise;
+    }));
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const g = cv.getContext('2d', { willReadFrequently: true });
+    if (!g || !frames.length) throw new Error('Audit requires frames and a 2D canvas');
+    const px = imgs.map(im => { g.drawImage(im, 0, 0, W, H); return g.getImageData(0, 0, W, H).data; });
+    const n = px.length, P = W * H;
+    const bg = [px[0]![0]!, px[0]![1]!, px[0]![2]!] as const;
+    const hsl = (h: number) => { const f = (k: number) => { const a = 0.9 * Math.min(.55, 1 - .55), kk = (k + h / 30) % 12; return 255 * (.55 - a * Math.max(-1, Math.min(kk - 3, 9 - kk, 1))); }; return [f(0), f(8), f(4)] as const; };
+    const trail = g.createImageData(W, H), heat = new Float32Array(P);
+    const last = px[n - 1]!;
+    for (let p = 0; p < P; p++) { trail.data[4 * p] = last[4 * p]! * .28; trail.data[4 * p + 1] = last[4 * p + 1]! * .28; trail.data[4 * p + 2] = last[4 * p + 2]! * .28; trail.data[4 * p + 3] = 255; }
+    const energy = [0], safe = [];
+    const y0 = Math.floor(H * .86), y1 = Math.floor(H * .975), x0 = Math.floor(W * .12), x1 = Math.floor(W * .88);
+    for (let k = 0; k < n; k++) {
+      const b = px[k]!;
+      let s = 0, tot = 0;
+      for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) { const q = 4 * (y * W + x); tot++; if (Math.abs(b[q]! - bg[0]) + Math.abs(b[q + 1]! - bg[1]) + Math.abs(b[q + 2]! - bg[2]) > 90) s++; }
+      safe.push(s / tot);
+      if (!k) continue;
+      const a = px[k - 1]!;
+      const [cr, cg, cb] = hsl(220 - 175 * (k / Math.max(1, n - 1)));
+      let ch = 0;
+      for (let p = 0; p < P; p++) {
+        const q = 4 * p, d = (Math.abs(b[q]! - a[q]!) + Math.abs(b[q + 1]! - a[q + 1]!) + Math.abs(b[q + 2]! - a[q + 2]!)) / 3;
+        if (d > 22) { ch++; heat[p] = heat[p]! + 1; trail.data[q] = cr; trail.data[q + 1] = cg; trail.data[q + 2] = cb; }
+      }
+      energy.push(ch / P);
+    }
+    g.putImageData(trail, 0, 0);
+    const trailURL = cv.toDataURL('image/png');
+    const hm = g.createImageData(W, H); let mx = 1; for (let p = 0; p < P; p++) mx = Math.max(mx, heat[p]!);
+    for (let p = 0; p < P; p++) { const v = Math.log1p(heat[p]!) / Math.log1p(mx); const q = 4 * p;
+      hm.data[q] = 255 * Math.min(1, v * 1.8); hm.data[q + 1] = 255 * Math.max(0, Math.min(1, v * 1.8 - .6)); hm.data[q + 2] = 255 * Math.max(0, v * 3 - 2.2) + 40 * (1 - v); hm.data[q + 3] = 255; }
+    g.putImageData(hm, 0, 0);
+    const heatURL = cv.toDataURL('image/png');
+
+    // energy chart
+    const ec = document.createElement('canvas'); ec.width = 1576; ec.height = 170; const e = ec.getContext('2d');
+    if (!e) throw new Error('Cannot create audit chart canvas');
+    e.fillStyle = '#12152200'; e.fillRect(0, 0, 1576, 170);
+    const mxE = Math.max(0.02, ...energy), X = (t: number) => 40 + (1576 - 60) * t / meta.D, Y = (v: number) => 150 - 130 * Math.min(1, v / mxE);
+    for (const f of meta.flags) if (f.a != null && f.b != null) { e.fillStyle = f.kind === 'static' ? 'rgba(255,216,102,.18)' : 'rgba(255,122,138,.35)'; e.fillRect(X(f.a), 10, Math.max(3, X(f.b) - X(f.a)), 140); }
+    e.strokeStyle = '#2a2f45'; e.beginPath(); e.moveTo(40, 150); e.lineTo(1556, 150); e.stroke();
+    e.fillStyle = '#6f7694'; e.font = '13px Consolas';
+    for (let s = 0; s <= meta.D; s += Math.max(1, Math.round(meta.D / 12))) { e.fillText(s + 's', X(s) - 8, 166); }
+    for (const [k, t] of Object.entries(meta.cues)) { e.strokeStyle = '#ffd86688'; e.beginPath(); e.moveTo(X(t), 10); e.lineTo(X(t), 150); e.stroke(); e.fillStyle = '#ffd866'; e.fillText(k, X(t) + 3, 22); }
+    e.strokeStyle = '#7c9cff'; e.lineWidth = 2; e.beginPath();
+    energy.forEach((v, k) => { const t = k / meta.fps; k ? e.lineTo(X(t), Y(v)) : e.moveTo(X(t), Y(v)); }); e.stroke();
+    return { energy, safe, trailURL, heatURL, chartURL: ec.toDataURL('image/png') };
+  }, { frames, W, H, meta });
+}
+
+async function cmdAudit(pos: string[], o: Options) {
+  const work = workDir(pos[1]); const sb = loadSB(work);
+  const mode = o.final ? 'final' : 'draft';
+  const only = o.only ? String(o.only).split(',') : null;
+  if (!await audit(work, sb, mode, only, Number(o.jobs) || defaultJobs())) die(`nothing to audit — run: render ${pos[1]}${o.final ? ' --final' : ''}`);
+}
+// Audits each chapter's own clip (<mode>/clips, caption-free), so a chapter can be audited right
+// after `render --only <id> --no-stitch` without a full stitch. Chapters run in parallel. Returns how many ran.
+async function audit(work: string, sb: Storyboard, mode: 'draft' | 'final', only: string[] | null, jobs: number) {
+  const dir = path.join(work, mode);
+  const T0 = timeline(work, sb, 30);
+  const ids = T0.chs.map(c => c.id).filter(id => !only || only.includes(id));
+  const todo = ids.flatMap(id => {
+    const r = readClip(dir, id);
+    if (!r) log(`audit ${id}: no ${mode} clip yet — skipped`);
+    return r ? [{ id, ...r }] : [];
+  });
+  if (!todo.length) return 0;
+  const adir = under(work, 'audit', mode); fs.mkdirSync(adir, { recursive: true });
+  const words0 = Object.fromEntries(T0.chs.map(c => [c.id, c.words]));
+  const browser = await launch();
+  await pool(todo, jobs, async ({ id, m, file }) => {
+    fs.rmSync(path.join(adir, `${id}.report.json`), { force: true });
+    const c = { id, title: m.title, duration: m.duration, offset: m.offset, cues: m.cues };
+    const ctx = await browser.newContext({ viewport: { width: 1640, height: 900 } });
+    const page = await ctx.newPage();
+    const fdir = within(work, path.join(adir, 'frames', c.id)); fs.rmSync(fdir, { recursive: true, force: true }); fs.mkdirSync(fdir, { recursive: true });
+    await run('ffmpeg', ['-y', '-loglevel', 'error', '-i', file,
+      '-vf', `fps=${AUDIT_FPS},scale=480:270:flags=area`, '-q:v', '3', path.join(fdir, '%04d.jpg')]);
+    const files = fs.readdirSync(fdir).filter(f => f.endsWith('.jpg')).sort();
+    const frames = files.map(f => 'data:image/jpeg;base64,' + fs.readFileSync(path.join(fdir, f)).toString('base64'));
+    if (frames.length < 2) { await ctx.close(); return; }
+    const words = words0[c.id] || [];
+    const errors = m.errors;
+    // first pass to get energy, then flags, then draw with flags
+    await page.setContent(AUDIT_PAGE);
+    let R = await auditInPage(page, frames, 480, 270, { D: c.duration, fps: AUDIT_FPS, cues: c.cues, flags: [] });
+    const flags: AuditFlag[] = [];
+    const E = R.energy, dt = 1 / AUDIT_FPS;
+    let runStart = null;
+    for (let k = 1; k <= E.length; k++) {
+      const still = k < E.length && E[k]! < 0.0006;
+      if (still && runStart == null) runStart = k;
+      if (!still && runStart != null) {
+        const a = (runStart - 1) * dt, b = (k - 1) * dt;
+        if (b - a >= 3) {
+          const talking = words.filter(w => w.t >= a && w.t <= b).length;
+          flags.push({ kind: 'static', a, b, sev: talking > 6 ? 'warn' : 'info',
+            msg: `nothing moves ${a.toFixed(1)}–${b.toFixed(1)}s (${(b - a).toFixed(1)}s)${talking ? `, while ${talking} words are narrated` : ''}` });
+        }
+        runStart = null;
+      }
+    }
+    for (let k = 2; k < E.length - 1; k++) {
+      const nb = (E[k - 1]! + E[k + 1]!) / 2;
+      if (E[k]! > 0.22 && nb < 0.04) flags.push({ kind: 'jump', a: (k - 1) * dt, b: k * dt, sev: 'bad', msg: `hard jump at ${(k * dt).toFixed(2)}s (${(E[k]! * 100).toFixed(0)}% of pixels change in one step, neighbours still): missing tween or teleport?` });
+    }
+    const mean = E.reduce((s, v) => s + v, 0) / E.length;
+    if (mean > 0.12) flags.push({ kind: 'busy', sev: 'warn', msg: `very busy: avg ${(mean * 100).toFixed(0)}% of pixels change every ${dt}s — viewer may not know where to look` });
+    const safeHits = R.safe.map((v, k) => ({ v, k })).filter(({ v }) => v > 0.04);
+    if (safeHits.length) {
+      const a = safeHits[0]!.k * dt, b = safeHits[safeHits.length - 1]!.k * dt;
+      flags.push({ kind: 'safe', sev: 'warn', a, b, msg: `content in caption safe zone (bottom 14%) ${a.toFixed(1)}–${b.toFixed(1)}s: captions will cover it` });
+    }
+    for (const [k, t] of Object.entries(c.cues)) {
+      const i = Math.round(t * AUDIT_FPS), win = E.slice(Math.max(1, i - 2), i + 6);
+      if (win.length && Math.max(...win) < 0.002) flags.push({ kind: 'cue', sev: 'warn', msg: `cue {${k}} at ${t.toFixed(2)}s has no motion within ~1.5s — animation not wired to the cue?` });
+    }
+    errors.forEach(e => flags.push({ kind: 'error', sev: 'bad', msg: e }));
+    R = await auditInPage(page, frames, 480, 270, { D: c.duration, fps: AUDIT_FPS, cues: c.cues, flags });
+    const pick = Array.from({ length: 12 }, (_, i) => Math.min(frames.length - 1, Math.round(i * (frames.length - 1) / 11)));
+    await page.evaluate(({ c, R, flags, frames, pick, fps }) => {
+      const cls = (s: string) => (s === 'bad' ? 'bad' : s === 'warn' ? 'warn' : 'ok');
+      const root = document.getElementById('root');
+      if (!root) throw new Error('Missing audit root');
+      root.innerHTML = `
+        <h2>${c.id} · ${c.title}</h2><div class="sub">${c.duration.toFixed(1)}s · starts ${c.offset.toFixed(1)}s · sampled at ${fps} fps</div>
+        <ul class="flags">${flags.length ? flags.map(f => `<li class="${cls(f.sev)}">● ${f.msg.replace(/</g, '&lt;')}</li>`).join('') : '<li class="ok">● no motion issues detected</li>'}</ul>
+        <div class="pair"><figure><img src="${R.trailURL}"><figcaption>Motion stitch — every changed pixel across the chapter, coloured by time (blue → early, yellow → late) over the dimmed last frame</figcaption></figure>
+        <figure><img src="${R.heatURL}"><figcaption>Motion heatmap — where the eye is pulled (bright = changes often)</figcaption></figure></div>
+        <figure style="margin:0"><img src="${R.chartURL}" style="border:none"><figcaption>Motion energy over time · yellow lines = narration cues · shaded = flagged</figcaption></figure>
+        <div class="grid">${pick.map(i => `<figure style="margin:0"><img src="${frames[i]}"><figcaption>t=${(i / fps).toFixed(1)}s</figcaption></figure>`).join('')}</div>`;
+    }, { c, R, flags, frames, pick, fps: AUDIT_FPS });
+    await page.waitForTimeout(50);
+    const png = path.join(adir, `${c.id}.png`);
+    putFile(png, await page.screenshot({ fullPage: true }));
+    await ctx.close();
+    const entry = { id: c.id, title: c.title, image: png, flags: flags.map(f => `[${f.sev}] ${f.kind}: ${f.msg}`) };
+    putFile(path.join(adir, `${c.id}.report.json`), JSON.stringify(entry, null, 2));
+    log(`audit ${c.id}: ${flags.length ? flags.length + ' flag(s)' : 'clean'} -> ${png}` + flags.map(f => `\n[kinesis]    [${f.sev}] ${f.msg}`).join(''));
+  });
+  await browser.close();
+  // merged report over every chapter audited so far (per-chapter files keep concurrent audits safe)
+  const summary = T0.chs.map(c => readJSON(path.join(adir, `${c.id}.report.json`))).filter(Boolean);
+  putFile(path.join(adir, 'report.json'), JSON.stringify(summary, null, 2));
+  log(`audit report: ${path.join(adir, 'report.json')}`);
+  return todo.length;
+}
+
+// ---------------- publish ----------------
+// Stages the video and storyboard next to their published names, renames them into place, then
+// deletes work/ and draft/ (only when work/ is a directory named `work`).
+function publish(work: string, sb: Storyboard, keep: boolean) {
+  const dest = conceptDirOf(work, sb), file = path.join(dest, `${safeName(sb.title)}.mp4`);
+  install([[path.join(work, 'final', 'out.mp4'), file], ...storyboardPairs(work, sb)]);
+  console.log(file);
+  if (keep) return;
+  if (path.basename(work) !== 'work') { log(`kept ${work}: final deletes only a work directory named "work"`); return; }
+  const draft = under(dest, 'draft');
+  log(`CAUTION: final removes ${work} and ${draft}. Use --keep to retain them.`);
+  fs.rmSync(work, { recursive: true, force: true });
+  fs.rmSync(draft, { recursive: true, force: true });
+}
+
+// ---------------- final (one shot) ----------------
+const FINAL_FLAGS = ['out', 'fps', 'keep', 'jobs', 'seg', 'force', 'model', 'voice'];
+async function cmdFinal(pos: string[], o: Options) {
+  const bad = Object.keys(o).filter(k => !FINAL_FLAGS.includes(k));
+  if (bad.length) die(`final does not accept ${bad.map(k => '--' + k).join(', ')}: it always voices, checks, renders and audits every chapter`);
+  await cmdTts(pos, o);
+  const work = workDir(pos[1]), sb = loadSB(work);
+  const { prof, jobs, segSec } = renderOpts(o, 'final');
+  const outDir = under(work, 'final');
+  // Drop outputs of earlier runs, so everything published below comes from this run.
+  for (const f of [path.join(outDir, 'out.mp4'), under(work, 'audit', 'final'), under(work, 'storyboard')]) fs.rmSync(f, { recursive: true, force: true });
+  const T = timeline(work, sb, prof.fps);
+  const unvoiced = T.chs.filter(c => !c.hasAudio && !isSilent(c.text)).map(c => c.id);
+  if (unvoiced.length) die(`no take for ${unvoiced.join(', ')}; nothing published`);
+  log(`render final: ${prof.w}x${prof.h}@${prof.fps}  ${T.chs.length} chapters  jobs=${jobs}  total ${clock(T.total)}`);
+  const errors = await renderChapters(work, sb, T, T.chs, prof, outDir, jobs, segSec);
+  if (errors.length) die(`scene errors; nothing published:\n${errors.join('\n')}`);
+  await stitch(work, sb, 'final', prof, jobs);
+  const [, sbErrors] = await Promise.all([audit(work, sb, 'final', null, jobs), storyboard(work, sb, prof.fps, jobs)]);
+  if (sbErrors.length) die(`storyboard scene errors; nothing published:\n${sbErrors.join('\n')}`);
+  const unaudited = T.chs.filter(c => !readJSON(path.join(work, 'audit', 'final', `${c.id}.report.json`))).map(c => c.id);
+  if (unaudited.length) die(`no audit result for ${unaudited.join(', ')}; nothing published`);
+  publish(work, sb, !!o.keep);
+}
+
+// ---------------- brief (hand-off for a per-chapter subagent) ----------------
+// Prints everything one chapter's author needs, so a subagent never has to read the whole
+// storyboard or other chapters' scenes: its chapter, cue times, neighbours, shared kit, commands.
+function cmdBrief(pos: string[], o: Options) {
+  const work = workDir(pos[1]); const sb = loadSB(work);
+  const T = timeline(work, sb, 30);
+  const ids = pos[2] ? pos[2].split(',') : T.chs.map(c => c.id);
+  const first = (s: string) => (plainText(s).match(/^[^.?!]*[.?!]/) || [plainText(s)])[0];
+  const last = (s: string) => { const m = plainText(s).match(/[^.?!]*[.?!]/g) || [plainText(s)]; return m.slice(-2).join(' ').trim(); };
+  const kit = fs.existsSync(path.join(work, 'scenes')) ? fs.readdirSync(path.join(work, 'scenes')).filter(f => /\.(js|css)$/.test(f)) : [];
+  const VIS = `bun ${shq(path.join(HERE, 'kinesis.ts'))}`;
+  const slug = shq(work);
+  let md = '';
+  for (const id of ids) {
+    const i = T.chs.findIndex(c => c.id === id); if (i < 0) die(`no chapter ${id}`);
+    const c = T.chs[i]!, prev = T.chs[i - 1], next = T.chs[i + 1];
+    md += `# Chapter brief: ${c.id} · ${c.title}  (${i + 1}/${T.chs.length})\n\n`;
+    md += `- video: "${sb.title}" · style: ${sb.style}${sb.style === '3blue' ? ' (read references/3blue.md)' : ''}\n`;
+    md += `- scene file (yours, the only file you edit): ${scenePath(work, c)}\n`;
+    md += `- duration: ${c.D.toFixed(2)}s${c.hasAudio ? '' : ' (ESTIMATE: no TTS yet)'} · lead-in ${sb.lead}s\n`;
+    md += `- cue times (chapter-relative s): ${Object.keys(c.cues).length ? Object.entries(c.cues).map(([k, t]) => `${k}=${t.toFixed(2)}`).join(', ') : '(none)'}\n`;
+    md += `- shared kit in scenes/ (read-only for you): ${kit.join(', ') || '(none)'}\n\n`;
+    md += `## Narration\n${c.text}\n\n`;
+    if (c.visual) md += `## Visual\n${c.visual}\n\n`;
+    if (c.takeaway) md += `## Takeaway\n${c.takeaway}\n\n`;
+    md += `## Continuity\n`;
+    md += prev ? `- before: ${prev.id} · ${prev.title}: ends with "${last(prev.text)}"${prev.visual ? `; visual: ${prev.visual.slice(0, 220)}` : ''}\n` : '- this is the first chapter\n';
+    md += next ? `- after: ${next.id} · ${next.title}: starts with "${first(next.text)}"\n\n` : '- this is the last chapter\n\n';
+    md += `## Your loop (run only these; never \`tts\`, \`stitch\`, \`final\`, or edit storyboard.json)\n`;
+    md += `\`\`\`\n${VIS} frame ${slug} ${c.id} ${[0.2, 0.5, 0.85].map(f => (f * c.D).toFixed(1)).join(' ')}\n`;
+    md += `${VIS} render ${slug} --only ${c.id} --no-stitch --jobs 2\n${VIS} audit ${slug} --only ${c.id} --jobs 1\n\`\`\`\n`;
+    md += `Audit image: ${path.join(work, 'audit', 'draft', c.id + '.png')}\n\n`;
+  }
+  if (o.file) { fs.writeFileSync(option(o, 'file')!, md, 'utf8'); log(`brief -> ${o.file}`); } else process.stdout.write(md);
+}
+
+
+const HELP = `kinesis
+  help
+  init <slug|workdir> --title "Title" [--plain]
+  scaffold <slug>
+  terms <slug> [--check]
+  tts <slug> [--force] [--model M] [--voice ID] [--skip-audit] [--no-check]
+  frame <slug> <id> [t...]
+  storyboard <slug>
+  render <slug> [--final] [--only a,b] [--no-stitch] [--jobs N] [--seg S] [--fps N] [--res WxH]
+  stitch <slug> [--final] [--jobs N]
+  audit <slug> [--final] [--only id] [--jobs N]
+  brief <slug> <id> [--file F]
+  final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]
+
+Every command accepts --out DIR and a work directory instead of a slug.
+Output root: --out, then KINESIS_OUT, then ~/Videos/kinesis.
+KINESIS_JOBS sets worker count. Default style: 3blue. --plain selects plain.
+final takes no partial flags (--only, --no-stitch, --skip-audit, --no-check) and publishes only
+after every chapter renders without scene errors and has an audit result.
+CAUTION: final replaces published outputs and removes work and draft unless --keep.
+`;
+if (import.meta.main) {
+  const { pos, o } = parseArgs(process.argv.slice(2));
+  outputRoot = option(o, 'out');
+  const cmds: Record<string, (pos: string[], o: Options) => void | Promise<void>> = {
+    init: cmdInit, scaffold: cmdScaffold, terms: cmdTerms, tts: cmdTts, frame: cmdFrame,
+    storyboard: cmdStoryboard, render: cmdRender, stitch: cmdStitch, audit: cmdAudit, final: cmdFinal, brief: cmdBrief,
+  };
+  const fn = cmds[pos[0] || 'help'];
+  if (!fn) { console.log(HELP); process.exit(pos[0] && pos[0] !== 'help' ? 1 : 0); }
+  Promise.resolve(fn(pos, o)).catch(e => die(e instanceof Error ? e.stack || e.message : String(e)));
+}

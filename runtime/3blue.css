@@ -1,0 +1,35 @@
+/* 3blue is the default math style. Load after base.css and local katex.min.css. */
+
+:root {
+  /* manim CE colour constants */
+  --BLUE: #58C4DD; --BLUE_E: #1C758A; --BLUE_D: #29ABCA; --BLUE_B: #9CDCEB;
+  --TEAL: #5CD0B3; --GREEN: #83C167; --YELLOW: #FFFF00; --YELLOW_D: #F4D345;
+  --GOLD: #F0AC5F; --RED: #FC6255; --MAROON: #C55F73; --PURPLE: #9A72AC; --PINK: #D147BD;
+  --GREY: #888888; --GREY_B: #BBBBBB; --WHITE: #FFFFFF;
+
+  --bg: #101114; --bg-2: #101114; --panel: #1b1d22; --line: #3a3d45;
+  --ink: #ECECEC; --ink-2: #6b6f78; --ink-3: #6b6f78;
+  --accent: var(--BLUE); --c1: var(--BLUE); --c2: var(--YELLOW_D); --c3: var(--YELLOW); --c4: var(--RED); --c5: var(--TEAL);
+  --font: 'KaTeX_Main', 'CMU Serif', 'Latin Modern Roman', Georgia, serif;
+}
+#stage { background: var(--bg); font-family: var(--font); font-size: 48px; }
+.title { font-weight: 400; font-size: 96px; letter-spacing: 0; }
+.subtitle { color: var(--ink-2); font-weight: 400; }
+.label { color: var(--ink-2); font-size: 36px; }
+.blue { color: var(--BLUE); } .teal { color: var(--TEAL); } .green { color: var(--GREEN); }
+.yellow { color: var(--YELLOW); } .gold { color: var(--GOLD); } .red { color: var(--RED); }
+.purple { color: var(--PURPLE); } .grey { color: var(--GREY); }
+.katex { font-size: 1.15em; }
+
+/* number plane / axes drawn by B.plane() */
+svg.plane { position: absolute; inset: 0; width: 1920px; height: 1080px; overflow: visible; }
+svg.plane .grid { stroke: var(--line); stroke-opacity: .8; stroke-width: 2; }
+svg.plane .grid.faint { stroke-opacity: .4; stroke-width: 1; }
+svg.plane .axis { stroke: var(--WHITE); stroke-width: 3; }
+svg.plane .curve { fill: none; stroke-width: 6; stroke-linecap: round; }
+svg.plane text { fill: var(--WHITE); font-family: var(--font); font-size: 30px; }
+
+.vis-chip { font-family: var(--font); font-weight: 400; color: var(--GREY_B); }
+.vis-chip-n { font-family: var(--font); color: var(--BLUE); border-color: var(--BLUE_E); }
+.vis-progress { height: 5px; background: #151515; }
+.vis-progress-fill { background: var(--BLUE_E); }

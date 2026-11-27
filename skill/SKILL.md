@@ -1,0 +1,131 @@
+---
+name: kinesis
+description: >
+  Make, visualise, or animate an explainer video of a concept, algorithm, or
+  agent's work. Use when the user asks for a narrated educational video or
+  /kinesis. Build timed HTML scenes, Fish Audio narration, captions, and music,
+  then render and audit a 1080p video. The default look is 3Blue1Brown-inspired.
+argument-hint: "<concept> [--plain]"
+---
+
+# kinesis
+
+Run the CLI with `bun ~/dev/kinesis/kinesis.ts <command> <slug> [options]`.
+Read [teaching.md](references/teaching.md) for the thirteen teaching rules and their audit.
+Read [scenes.md](references/scenes.md) for the runtime API and [3blue.md](references/3blue.md) for the default math style.
+Use `--plain` at `init` for diagrams of systems or agents.
+
+## Workflow
+
+CAUTION: `final` replaces published outputs and deletes `work/` and `draft/` unless `--keep` is set. Confirm before it runs.
+
+1. **Understand.** Choose the learner's question, the concrete example, and the ideas needed to answer it. Verify uncertain claims.
+2. **Storyboard.** Run `init <slug> --title "Title"`, then edit `work/storyboard.json`. Use strict JSON, one idea per chapter.
+3. **Audit terms.** Run `terms <slug>`. Give `work/terms-prompt.md` to a fresh-context subagent through the OMP `task` tool. It writes `work/terms.json`. Run `terms <slug> --check`. Fix the script and repeat with a fresh subagent until PASS. This gate requires at least 150 spoken words per introduced term and at most three proper nouns. Narration changes invalidate the audit.
+4. **Build scenes.** Run `scaffold <slug>`, then edit each scene. Keep one focal point and leave the caption area below y=930 clear.
+5. **Voice.** Run `tts <slug>`. This lints narration, checks the term gate, voices changed chapters, and writes word times and cues. Use `V.cue('name', fallback)` to time motion. `render` and `frame` refuse a take whose narration changed since the last `tts` run; run `tts` again.
+6. **Review drafts.** Run `frame <slug> <id> <times…>`, `render <slug>`, then `audit <slug>`. Read the frame and audit PNGs. Watch the draft. Fix sync, static stretches, abrupt jumps, busy motion, caption overlap, and scene errors. Repeat. Apply the teaching audit too. `stitch` refuses clips whose timing, cues, words, or resolution changed, and prints the `render` command that redoes them.
+7. **Finish.** Run `final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]` only after the draft passes review. It refuses `--only`, `--no-stitch`, `--skip-audit`, and `--no-check`. It publishes nothing if a scene errors, a take is missing, or a chapter has no audit result.
+8. **Report.** Give the final path, duration, chapter timestamps, and any intentional audit flags.
+
+
+## Storyboard and narration
+
+`init` supplies defaults. A chapter has `id`, `title`, `scene`, `visual`, `narration`, `takeaway`, and optional `min`, `hold`, `keyframes`.
+A chapter `id` must match `^[a-z0-9][a-z0-9-]{0,63}$`, be unique, and not be `out`, `seg`, `final`, `draft`, `audio`, or `failed`.
+The scene path is relative to `work/` and must stay inside `work/scenes/`, symlinks included. Narration can be one string or an array of strings.
+
+```json
+{
+  "title": "Why waves add",
+  "slug": "waves",
+  "style": "3blue",
+  "tone": "[warm, curious]",
+  "music": { "enabled": true, "volume": 0.42 },
+  "chapters": [
+    {
+      "id": "01-question",
+      "title": "Two waves",
+      "scene": "scenes/01-question.html",
+      "visual": "Two coloured waves combine into one curve.",
+      "narration": "Watch these two waves. {combine} What happens when they meet? {pause} Let's add their heights.",
+      "takeaway": "The combined height is the sum of both heights.",
+      "keyframes": [0.2, 0.55, 0.9]
+    }
+  ]
+}
+```
+
+- Fish defaults: voice `1892a009ee39412b9eb6f6c9fc3b735a`, model `s2.1-pro`. Override with `tts --voice ID --model M`, or storyboard `voice` and `model`.
+- Set `FISH_API_KEY` in the environment or `~/.config/kinesis/env` as `FISH_API_KEY=…`. Never print the key. The account needs API balance.
+- The default tone is `[warm, curious]`. Set storyboard `tone` to another direction tag or `""` for none.
+- `{cue}` names a visual cue at the next spoken word. A trailing cue uses the last word's end.
+- Put a cue at the **start** of the sentence it shows, never after it. A cue at the end of a sentence makes the picture change after the voice has moved on, and the audit flags the gap as `static`.
+- Moving a cue does not re-voice the chapter or invalidate the term audit. `tts` keeps the cached take and recomputes the cue times.
+- `{pause}` inserts a short break; `{pause:long}` inserts a long break. `{pause:N}` accepts milliseconds for compatibility.
+- `[tags]` pass through as Fish delivery directions. Tags and cue markup are not spoken words.
+- Spell out every digit and mathematical symbol in narration: “two”, “x squared”, “the sum”. Lint blocks digits and unsupported symbols.
+- Voice checks use Fish ASR to compare the take with the script and check cue words. More than five percent word error rate or a missing cue word fails the check. A failed take gets one retry. Inspect `audio/<id>.json` for word error rate, missing cues, and cue drift. `--no-check` disables this check; do not use it to hide a bad take.
+- A take that fails twice is not cached. It goes to `audio/failed/<id>.wav` and `audio/failed/<id>.json`, and `tts` exits non-zero. If a cached take also fails its recheck, it moves to `audio/failed/<id>.previous.*`, so `render` stops until `tts` passes.
+- Fish fills pauses with breath bursts that sound like panting and are as loud as speech. `tts` silences the gaps between timed words. Word times can be 0.3 s off, so a breath within 0.3 s of a word stays.
+- Captions keep the narration's punctuation.
+- Unchanged takes are cached. `--force` revoices all chapters. After script edits, repeat the term audit before `tts`.
+- Music is on by default and ducks beneath speech. Set `"music": {"enabled": false}` to disable it, or adjust `music.volume` from `0.42`.
+
+## Chapter agents
+
+For more than four chapters, use the OMP `task` tool with one subagent per chapter, all in one `tasks[]` batch.
+The main agent owns narration, the term gate, the shared palette or `scenes/kit.js`, and all full-video commands.
+Use [kit-example.js](references/kit-example.js) only if shared scene helpers are useful.
+
+Give each chapter agent:
+- The result of `brief <slug> <id> --file <path>`, its own scene path, and the reference scene.
+- `references/scenes.md`, `references/3blue.md`, and `references/teaching.md`.
+- Permission to edit only its scene. Never edit the storyboard or shared kit. Never run `tts`, `stitch`, or `final`.
+- The loop `frame` → `render --only <id> --no-stitch --jobs 1` → `audit --only <id> --jobs 1`, then read the PNG.
+- A request for remaining audit flags and exact proposed narration changes.
+
+Send fixes back to the same agent with `write` to `agent://<id>`. Keep its chapter context.
+The main agent applies narration changes, repeats the term gate, and reruns `tts`.
+After chapter agents finish, run the full render, audit, and storyboard.
+Use `--jobs N`, `--seg S`, or `KINESIS_JOBS` to limit compute workers.
+
+## Scene rules
+
+Build a fixed 1920×1080 `#stage` in `window.scene = V => { … }`.
+Every frame must depend only on its seek time. Use `V.tween`, `V.draw`, `V.move`, CSS animations, or paused WAAPI animations.
+Do not use wall-clock timers or unseeded randomness. `V.rand(seed)` supplies repeatable randomness.
+Use local assets only. `init` copies KaTeX and its fonts into `work/runtime/katex/`.
+`window.__ready` waits for fonts and scene construction; a four-second asset timeout is an error.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `init <slug\|workdir> --title "…" [--plain]` | Create the storyboard and local runtime |
+| `terms <slug>` / `terms <slug> --check` | Prepare the fresh-context term audit / enforce it |
+| `scaffold <slug>` | Create one starter scene per chapter |
+| `tts <slug> [--voice ID] [--model M] [--force]` | Create narration and word-timed cues |
+| `frame <slug> <id> [times…]` | Inspect scene stills |
+| `storyboard <slug>` | Create the board and script notes |
+| `render <slug> [--only a,b] [--no-stitch]` | Render 480p, fifteen-frame-per-second drafts |
+| `audit <slug> [--only id] [--final]` | Create motion images and reports |
+| `stitch <slug> [--final]` | Join existing clips, narration, music, and captions |
+| `brief <slug> <id> [--file F]` | Write a chapter handoff |
+| `final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]` | Voice, render, audit, and publish 1080p |
+
+Every command accepts `--out DIR` or a work directory in place of the slug.
+The output root is `--out DIR`, then `$KINESIS_OUT`, then `~/Videos/kinesis`.
+
+```text
+<root>/<slug>/
+  work/                         storyboard.json, terms files, runtime/, scenes/, audio/, audits
+  work/<draft|final>/clips/     chapter clips and their meta
+  draft/<Title> - draft.mp4
+  storyboard/<Title> - storyboard.png
+  storyboard/<Title> - script.md
+  <Title>.mp4
+```
+
+Give paths under this root when the user reviews drafts or final outputs.
+If Chromium is missing, run `bunx playwright install chromium-headless-shell` from `~/dev/kinesis`.

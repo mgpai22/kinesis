@@ -49,12 +49,12 @@ An audit failure requires a script rewrite. A slower voice does not reduce the n
 ## Run the kinesis term audit
 
 1. Finish the narration in `work/storyboard.json`.
-2. Run `kinesis terms <slug>`.
+2. Run `sh <skill>/scripts/kinesis terms <slug>`.
 3. Read the printed path to `work/terms-prompt.md`.
-4. Use OMP's `task` tool to start a fresh subagent with that prompt file.
+4. Start a fresh-context subagent with that prompt file. [harnesses.md](harnesses.md) says how each agent does this.
 5. Give the subagent only the prompt and the destination path `work/terms.json`.
 6. Have it write strict JSON to that destination, without code fences or commentary.
-7. Run `kinesis terms <slug> --check`.
+7. Run `sh <skill>/scripts/kinesis terms <slug> --check`.
 8. If the check fails, rewrite the script and repeat the audit with a fresh subagent.
 
 The CLI prepares the prompt. It does not call an audit model itself.

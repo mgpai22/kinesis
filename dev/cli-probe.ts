@@ -1,5 +1,5 @@
 // Offline CLI checks on throwaway work dirs: symlinked fixed outputs and runtime dirs, caption display from the
-// current script, moved cues with and without failed-voice markers, silent drafts, reserved chapter ids, music lint and own track.
+// current script, moved cues with and without failed-voice pointers, silent drafts, reserved chapter ids, music lint and own track.
 // Needs ffmpeg and Playwright Chromium.
 // Usage: bun dev/cli-probe.ts
 import assert from 'node:assert/strict';
@@ -34,16 +34,18 @@ function project(name: string, chapters: { id: string; narration: string; mood?:
   return { work, sb };
 }
 // A take of `recorded` narration whose words carry `display` as stored by an older tts run; `audio` is its lavfi source.
+// Written as tts does: generation audio/<id>/<gen>/take.{wav,json}, then the pointer audio/<id>.take.
+const GEN = '1000000000000-00000000';
 function take(work: string, sb: Storyboard, id: string, recorded: string, display: string[], audio = 'sine=f=220:r=48000') {
   const norms = spokenWords(recorded), words = norms.map((text, k) => ({ t: 0.3 * k, end: 0.3 * k + 0.25, text, display: display[k] }));
   const cues: Record<string, number> = {};
   for (const m of recorded.matchAll(/\{(\w+)\}/g)) cues[m[1]!] = words[spokenWords(recorded.slice(0, m.index)).length]!.t;
-  const a = path.join(work, 'audio', id);
-  fs.mkdirSync(path.dirname(a), { recursive: true });
-  assert.equal(spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-t', '1.5', '-i', audio, '-ac', '1', `${a}.wav`]).status, 0);
+  const dir = path.join(work, 'audio', id, GEN);
+  fs.mkdirSync(dir, { recursive: true });
+  assert.equal(spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-t', '1.5', '-i', audio, '-ac', '1', path.join(dir, 'take.wav')]).status, 0);
   const source = fishTextHash(recorded, sb.tone);
-  fs.writeFileSync(`${a}.json`, JSON.stringify({ source, words, cues, speech: 1.5, model: sb.model, voice: sb.voice }));
-  fs.writeFileSync(`${a}.hash`, takeHash(sb.model!, sb.voice!, source) + '\n');
+  fs.writeFileSync(path.join(dir, 'take.json'), JSON.stringify({ source, words, cues, speech: 1.5, model: sb.model, voice: sb.voice }));
+  fs.writeFileSync(path.join(work, 'audio', `${id}.take`), JSON.stringify({ gen: GEN, hash: takeHash(sb.model!, sb.voice!, source) }));
 }
 // Windows without Developer Mode refuses file symlinks (EPERM): plant none and return false so the caller skips its checks.
 const plant = (victim: string, ...links: string[]) => {
@@ -138,7 +140,7 @@ device(cli('init', path.join(root, 'con-title', 'work'), '--title', 'CON.mp4'), 
   assert.deepEqual(fs.readdirSync(elsewhere), [], 'init copied through a symlink');
 }
 
-// A moved cue without a failure marker (a forced revoice that threw) still stops brief until tts reruns.
+// A moved cue without a failure pointer (a forced revoice that threw) still stops brief until tts reruns.
 {
   const { work, sb } = project('moved', [{ id: 'c1', narration: '{a} one two three.' }]);
   take(work, sb, 'c1', '{a} one two three.', []);
@@ -146,35 +148,34 @@ device(cli('init', path.join(root, 'con-title', 'work'), '--title', 'CON.mp4'), 
   const f = path.join(work, 'storyboard.json'), moved = JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard;
   moved.chapters[0]!.narration = 'one {a} two three.';
   fs.writeFileSync(f, JSON.stringify(moved));
-  fails(cli('brief', work), 'c1: cues changed since the last tts run; run tts', 'moved cue without failure marker');
+  fails(cli('brief', work), 'c1: cues changed since the last tts run; run tts', 'moved cue without failure pointer');
 }
 
-// A failed revoice keeps the old take only while its cues sit where the script puts them.
+// A failed voice check newer than the take stops brief; an older one (a passing take whose cleanup could not remove
+// the failed pointer) does not.
 {
   const { work, sb } = project('failed', [{ id: 'c1', narration: '{a} one two three.' }]);
   take(work, sb, 'c1', '{a} one two three.', []);
-  fs.mkdirSync(path.join(work, 'audio', 'failed'));
-  fs.writeFileSync(path.join(work, 'audio', 'failed', 'c1.json'), '{}');
-  ok(cli('brief', work), 'unmoved cue with failure marker');
-  const f = path.join(work, 'storyboard.json'), moved = JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard;
-  moved.chapters[0]!.narration = 'one {a} two three.';
-  fs.writeFileSync(f, JSON.stringify(moved));
-  fails(cli('brief', work), 'last voice check failed', 'moved cue with failure marker');
+  const failed = path.join(work, 'audio', 'c1.failed');
+  fs.writeFileSync(failed, JSON.stringify({ gen: '0000000000001-00000000', hash: '' }));
+  ok(cli('brief', work), 'older failure pointer');
+  fs.writeFileSync(failed, JSON.stringify({ gen: '2000000000000-00000000', hash: '' }));
+  fails(cli('brief', work), 'c1: last voice check failed \\(see audio.c1.failed.2000000000000-00000000.take\\.json\\)', 'newer failure pointer');
 }
 
-// A take counts only with its commit marker: a json+wav pair with no .hash or a wrong one (a commit that stopped after
-// the wav) stops render and frame; the matching hash lets them run.
+// A take counts only through its pointer: a generation with no pointer, or a pointer with the wrong hash (a commit
+// that stopped before the swap), stops render and frame; the matching pointer lets them run.
 {
   const { work, sb } = project('uncommitted', [{ id: 'c1', narration: 'One two three.' }]);
   take(work, sb, 'c1', 'One two three.', []);
-  const hash = path.join(work, 'audio', 'c1.hash'), committed = fs.readFileSync(hash, 'utf8');
-  for (const mark of [null, 'stale\n']) {
-    if (mark === null) fs.rmSync(hash); else fs.writeFileSync(hash, mark);
+  const pointer = path.join(work, 'audio', 'c1.take'), committed = fs.readFileSync(pointer, 'utf8');
+  for (const mark of [null, JSON.stringify({ gen: GEN, hash: 'stale' })]) {
+    if (mark === null) fs.rmSync(pointer); else fs.writeFileSync(pointer, mark);
     for (const args of [['render', work, '--only', 'c1', '--no-stitch', '--res', '320x180', '--fps', '10'], ['frame', work, 'c1', '0.5', '--w', '320']]) {
-      fails(cli(...args), 'c1: no committed take for the current narration; run tts', `${args[0]} with hash ${mark}`);
+      fails(cli(...args), 'c1: no committed take for the current narration; run tts', `${args[0]} with pointer ${mark}`);
     }
   }
-  fs.writeFileSync(hash, committed);
+  fs.writeFileSync(pointer, committed);
   ok(cli('render', work, '--only', 'c1', '--no-stitch', '--res', '320x180', '--fps', '10'), 'render with committed take');
   ok(cli('frame', work, 'c1', '0.5', '--w', '320'), 'frame with committed take');
 }

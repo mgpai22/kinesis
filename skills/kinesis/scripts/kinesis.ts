@@ -56,11 +56,17 @@ const cli = (...args: string[]) => [...WIN
   ? ['&', shq(process.execPath), '--no-env-file', '--config=NUL', shq(path.join(HERE, 'kinesis.ts'))]
   : ['sh', shq(path.join(HERE, 'kinesis'))], ...args.map(shq)].join(' ');
 // PowerShell runs this file with Bun directly, past the launchers' checks, so the CLI repeats them: Bun 1.4.4 or later,
-// and the flags that keep the current project's .env and bunfig.toml out (see kinesis.cmd). bootstrap.ts is imported
-// after the check, not statically, because importing it installs dependencies under KINESIS_DEPS.
+// and the flags that keep the current project's .env and bunfig.toml out (see kinesis.cmd): --no-env-file, one config
+// that is the null device (Git Bash turns /dev/null into nul), no --env-file and no preload. This only catches a
+// mistyped command: Bun runs a preload before this line, so the documented commands are what keep the project out.
+// bootstrap.ts is imported after the check, not statically, because importing it installs dependencies under KINESIS_DEPS.
 if (!Bun.semver.satisfies(Bun.version, '>=1.4.4')) die('needs Bun >= 1.4.4 (https://bun.sh)');
-if (!process.execArgv.includes('--no-env-file') || !process.execArgv.some(a => a.startsWith('--config='))) {
-  die(`run Bun with --no-env-file and --config, as in: ${cli(...process.argv.slice(2))}`);
+{
+  const flags = process.execArgv, configs = flags.filter(a => /^(-c|--config(=|$))/.test(a));
+  if (!flags.includes('--no-env-file') || configs.length !== 1 || !(WIN ? /^--config=nul$/i : /^--config=\/dev\/null$/).test(configs[0]!)
+    || flags.some(a => /^(-r|--(env-file|preload|require|import)(=|$))/.test(a))) {
+    die(`run Bun with --no-env-file and --config=${WIN ? 'NUL' : '/dev/null'}, without --env-file or --preload, as in: ${cli(...process.argv.slice(2))}`);
+  }
 }
 const { DEPS } = await import('./bootstrap.ts');
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, SLUG = /^[a-z0-9][a-z0-9-]{0,99}$/;

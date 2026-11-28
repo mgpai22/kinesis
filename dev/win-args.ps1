@@ -1,6 +1,6 @@
 # Windows CI for the PowerShell route (bun run directly on kinesis.ts) and kinesis.cmd (from cmd), from a skill copy
 # whose path holds spaces and a non-ASCII letter: titles holding shell metacharacters arrive exactly, kinesis.ts refuses
-# to run without Bun's --no-env-file and --config flags, and a .env or bunfig.toml in the current folder has no effect.
+# to run without exactly Bun's --no-env-file and --config=NUL flags, and a .env or bunfig.toml in the current folder has no effect.
 # Run it under pwsh and Windows PowerShell 5.1, with bun on PATH. Every file goes into one new temporary folder,
 # deleted at the end. Usage: & dev/win-args.ps1
 $ErrorActionPreference = 'Stop'
@@ -38,11 +38,25 @@ try {
     Check $env:KDIR $titles[$i] 'kinesis.cmd'
   }
 
-  # Without the flags, a .env or bunfig.toml in the current folder would reach kinesis, so kinesis.ts refuses to start.
-  # Native stderr becomes error records in Windows PowerShell 5.1, so this call runs with Continue.
-  $out = & { $ErrorActionPreference = 'Continue'; & bun $ts help 2>&1 } | Out-String
-  if ($LASTEXITCODE -ne 1 -or $out -notmatch '--no-env-file and --config') { throw "bun kinesis.ts without the flags was not refused (exit $LASTEXITCODE): $out" }
-  'ok bun kinesis.ts without the flags is refused'
+  # Without --no-env-file and one --config that is the null device, or with --env-file or a preload, a .env or bunfig.toml
+  # could reach kinesis, so kinesis.ts refuses to start. Native stderr becomes error records in Windows PowerShell 5.1,
+  # so these calls run with Continue.
+  $alt, $pre = (Join-Path $root 'alt.toml'), (Join-Path $root 'pre.ts')
+  Set-Content -LiteralPath $alt, $pre -Value ''
+  $refused = @(), @('--no-env-file'), @('--no-env-file', '--config='), @('--no-env-file', "--config=$alt"),
+    @('--no-env-file', '--config=NUL', "--config=$alt"), @('--no-env-file', '--config=NUL', "--env-file=$alt"),
+    @('--no-env-file', '--config=NUL', '--preload', $pre)
+  foreach ($flags in $refused) {
+    $out = & { $ErrorActionPreference = 'Continue'; & bun @flags $ts help 2>&1 } | Out-String
+    if ($LASTEXITCODE -ne 1 -or $out -notmatch '--no-env-file and --config=NUL') { throw "bun $flags kinesis.ts was not refused (exit $LASTEXITCODE): $out" }
+    "ok bun $flags kinesis.ts is refused"
+  }
+  # PowerShell and cmd pass NUL (cmd through kinesis.cmd above); Git Bash turns the sh launcher's /dev/null into nul.
+  foreach ($nul in 'NUL', 'nul') {
+    & bun --no-env-file "--config=$nul" $ts help | Out-Null
+    if ($LASTEXITCODE) { throw "bun --no-env-file --config=$nul kinesis.ts help exited $LASTEXITCODE" }
+    "ok bun --no-env-file --config=$nul kinesis.ts"
+  }
 
   # With them, the project's .env (KINESIS_OUT) and bunfig.toml (a preload script) have no effect. A fake USERPROFILE shows
   # where KINESIS_OUT falls back to; the dependency cache stays where it is (LOCALAPPDATA or KINESIS_DEPS).

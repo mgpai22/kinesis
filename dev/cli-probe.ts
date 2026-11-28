@@ -77,8 +77,21 @@ const device = (r: SpawnSyncReturns<string>, what: string) => {
 for (const id of ['nul', 'com1']) device(cli('brief', project(`device-${id}`, [{ id, narration: 'One two.' }]).work), `id ${id}`);
 device(cli('init', 'aux', '--out', root), 'slug aux');
 device(cli('init', path.join(root, 'con-title', 'work'), '--title', 'CON.mp4'), 'title CON.mp4');
-// Run by Bun without the launchers' flags, kinesis.ts refuses and prints the launcher command instead.
-fails(spawnSync(process.execPath, [path.join(scripts, 'kinesis.ts'), 'help'], { encoding: 'utf8' }), 'run Bun with --no-env-file and --config, as in: ', 'bun kinesis.ts without flags');
+// Run by Bun without exactly the launchers' flags, kinesis.ts refuses and prints the launcher command instead.
+{
+  const ts = path.join(scripts, 'kinesis.ts'), nul = process.platform === 'win32' ? 'NUL' : '/dev/null';
+  const alt = path.join(root, 'alt.toml'), pre = path.join(root, 'pre.ts');
+  fs.writeFileSync(alt, '');
+  fs.writeFileSync(pre, '');
+  const bun = (...flags: string[]) => spawnSync(process.execPath, [...flags, ts, 'help'], { cwd: root, encoding: 'utf8' });
+  const refused = 'run Bun with --no-env-file and --config=.*, without --env-file or --preload, as in: ';
+  for (const flags of [[], ['--no-env-file'], [`--config=${nul}`], ['--no-env-file', '--config='], ['--no-env-file', `--config=${alt}`],
+    ['--no-env-file', `--config=${nul}`, `--config=${alt}`], ['--no-env-file', `--config=${nul}`, `--env-file=${alt}`],
+    ['--no-env-file', `--config=${nul}`, '--preload', pre], ['--no-env-file', `--config=${nul}`, '-r', pre]]) {
+    fails(bun(...flags), refused, `bun ${flags.join(' ')} kinesis.ts`);
+  }
+  ok(bun('--no-env-file', `--config=${nul}`), `bun --no-env-file --config=${nul} kinesis.ts`);
+}
 
 // The project in the current directory cannot steer kinesis: its .env and bunfig.toml are ignored.
 {

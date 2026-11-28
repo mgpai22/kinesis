@@ -306,10 +306,12 @@ async function cachedTake(path: string, hash: string): Promise<{ take: Take; aud
 // json and then the hash are renamed back and the old take stays whole. A backup that cannot be renamed back is kept,
 // and so is every backup after it (never a hash without its json), and the error names them. After the wav, the json
 // and then the hash land; if either cannot, no hash is left (render refuses the half-replaced take), the old json and
-// hash backups are kept, and the error names them. A crash at any point leaves no hash or a hash matching its wav and
-// json: a cache miss (re-voice), never a stale pairing.
+// hash backups are kept, and the error, a WavReplaced, names them. A crash at any point leaves no hash or a hash matching
+// its wav and json: a cache miss (re-voice), never a stale pairing.
 // ponytail: no lock, so two tts processes voicing one chapter at once can interleave renames; add a lock file if that happens.
-async function commitTake(path: string, audio: Buffer, take: Take, hash: string, move = renameOver): Promise<void> {
+class WavReplaced extends Error {}
+let takeMove = renameOver;   // the self-check swaps it to fail one rename inside voiceChapters
+async function commitTake(path: string, audio: Buffer, take: Take, hash: string, move = takeMove): Promise<void> {
   const temp = `${path}.${randomUUID()}.tmp`, aside: string[] = [], kept: string[] = [];
   try {
     await writeFile(`${temp}.wav`, audio);
@@ -336,7 +338,7 @@ async function commitTake(path: string, audio: Buffer, take: Take, hash: string,
       for (const ext of ['json', 'hash']) await move(`${temp}.${ext}`, `${path}.${ext}`);
     } catch (error) {
       kept.push(...aside.map(ext => `${temp}.${ext}.old`));
-      throw new Error(`Replaced ${path}.wav but could not install its .json and .hash (${String(error)}), so the take is not committed; rerun tts.${kept.length ? ` Kept the old take's ${kept.join(' and ')}; do not rename them back, the old wav is gone.` : ''}`, { cause: error });
+      throw new WavReplaced(`Replaced ${path}.wav but could not install its .json and .hash (${String(error)}), so the take is not committed; rerun tts.${kept.length ? ` Kept the old take's ${kept.join(' and ')}; do not rename them back, the old wav is gone.` : ''}`, { cause: error });
     }
   } finally { for (const ext of ['wav', 'json', 'hash', 'json.old', 'hash.old']) if (!kept.includes(`${temp}.${ext}`)) await rm(`${temp}.${ext}`, { force: true }); }
 }
@@ -424,7 +426,21 @@ export async function voiceChapters(work: string, sb: Storyboard, opts: { force?
         log(chapter.id, ...summary, `(voice check failed${check.missingCues.length ? `, missing cues ${check.missingCues.join(' ')}` : ''}; take in audio/failed/)`);
         return;
       }
-      await commitTake(path, selected.audio, selected.take, hash);
+      try {
+        await commitTake(path, selected.audio, selected.take, hash);
+      } catch (error) {
+        if (!stale || !(error instanceof WavReplaced)) throw error;
+        // The new wav already replaced the stale take's, so the new take stays whole in audio/ (no hash: render refuses
+        // it) and the stale take's json goes to audio/failed/ alone; never pair it with audio of another take.
+        const old = stale;
+        stale = undefined;
+        await mkdir(failedDirectory, { recursive: true });
+        await rm(failedFiles[2]!, { force: true });
+        await putFile(failedFiles[3]!, takeJson(old));
+        await putFile(`${path}.json`, takeJson(selected.take));
+        error.message += ` The new take is ${path}.wav and ${path}.json; the old take's failed recheck is ${failedFiles[3]}, without audio.`;
+        throw error;
+      }
       committed = true;
       for (const file of failedFiles) await rm(file, { force: true });
       log(chapter.id, ...summary);
@@ -611,6 +627,23 @@ if (import.meta.main) {
   deepStrictEqual((await readdir(join(work, 'audio'))).sort(), ['failed']);
   deepStrictEqual((await readdir(join(work, 'audio/failed'))).sort(), ['c1.json', 'c1.wav']);
   equal((JSON.parse(await readFile(join(work, 'audio/failed/c1.json'), 'utf8')) as Take).check?.ok, false);
+  // A stale cached take (2 s) is re-voiced (1 s), but the new json cannot install after the new wav landed: no hash is
+  // left, the new take stays whole in audio/, and audio/failed/ holds the stale json alone, never beside the new audio.
+  await voiceChapters(work, storyboard('One two, {c} three.'), {}, quiet);
+  await writeFile(join(work, 'audio/c1.wav'), wav(Buffer.alloc(2 * 88200)));
+  await writeFile(join(work, 'audio/c1.json'), takeJson({ ...(await readTake()), speech: 2, asr: heard.slice(0, 2).map((text, i) => ({ text, t: i * 0.3, end: i * 0.3 + 0.3 })) }));
+  takeMove = async (src, dst) => {
+    if (dst === join(work, 'audio/c1.json')) throw Object.assign(new Error('locked'), { code: 'EPERM' });
+    await renameOver(src, dst);
+  };
+  await rejects(voiceChapters(work, storyboard('One two, {c} three.'), {}, quiet), /could not install .*previous\.json, without audio/);
+  takeMove = renameOver;
+  deepStrictEqual((await readdir(join(work, 'audio'))).filter(name => !name.endsWith('.old')).sort(), ['c1.json', 'c1.wav', 'failed']);
+  const newSeconds = ((await readFile(join(work, 'audio/c1.wav'))).length - 44) / 88200;
+  equal(newSeconds, 1);
+  equal((await readTake()).speech, newSeconds);
+  deepStrictEqual(await readdir(join(work, 'audio/failed')), ['c1.previous.json']);
+  equal((JSON.parse(await readFile(join(work, 'audio/failed/c1.previous.json'), 'utf8')) as Take).speech, 2);
   // A wav that cannot be replaced (or an old json that cannot move aside) leaves the old take whole, with no backups
   // or temps; a normal commit then replaces all three.
   const commits = join(work, 'commit'), at = join(commits, 'c');

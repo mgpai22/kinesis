@@ -53,16 +53,21 @@ const walk = (dir: string) => {
 walk(skills);
 
 // gh skill and Codex copies drop the launcher's execute bit, so docs must run it through sh.
-// The Windows launcher is <skill>\scripts\kinesis.cmd: backslashes, and never the extensionless sh script.
+// The Windows launchers are <skill>\scripts\kinesis.ps1 and kinesis.cmd: backslashes, and never the extensionless sh script.
 const docs = ['README.md', 'AGENTS.md', 'skills/kinesis/SKILL.md', ...fs.readdirSync(path.join(skills, 'kinesis', 'references')).map(f => `skills/kinesis/references/${f}`)];
 for (const rel of docs) {
   read(rel).split('\n').forEach((l, i) => {
     if (/(?<!sh )<skill>\/scripts\/kinesis /.test(l)) fail(`${rel}:${i + 1}: run the launcher as sh <skill>/scripts/kinesis`);
-    if (/<skill>\/scripts\/kinesis\.cmd|<skill>\\scripts\\kinesis(?![.\w])/.test(l)) fail(`${rel}:${i + 1}: on Windows run the launcher as <skill>\\scripts\\kinesis.cmd`);
+    if (/<skill>\/scripts\/kinesis\.(cmd|ps1)|<skill>\\scripts\\kinesis(?![.\w])/.test(l)) fail(`${rel}:${i + 1}: on Windows run <skill>\\scripts\\kinesis.ps1 or kinesis.cmd`);
   });
 }
-// cmd misreads labels in a batch file with bare LF line endings; .gitattributes checks kinesis.cmd out with CRLF.
-if (/(?<!\r)\n/.test(read('skills/kinesis/scripts/kinesis.cmd'))) fail('skills/kinesis/scripts/kinesis.cmd: needs CRLF line endings');
+// cmd misreads labels in a batch file with bare LF line endings. gh skill writes the git blob's bytes, not a checkout,
+// so the blob itself must hold CRLF: .gitattributes marks the launchers -text, and this reads the staged blob.
+for (const rel of ['skills/kinesis/scripts/kinesis.cmd', 'skills/kinesis/scripts/kinesis.ps1']) {
+  const blob = Bun.spawnSync(['git', 'cat-file', 'blob', `:${rel}`], { cwd: repo }).stdout.toString();
+  if (!blob || /(?<!\r)\n/.test(blob)) fail(`${rel}: the git blob needs CRLF line endings (git add it with the -text attribute)`);
+  if (/(?<!\r)\n/.test(read(rel))) fail(`${rel}: needs CRLF line endings`);
+}
 
 if (errors.length) {
   console.error(errors.map(e => `FAIL ${e}`).join('\n'));

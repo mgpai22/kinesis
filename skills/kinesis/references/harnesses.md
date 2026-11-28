@@ -2,11 +2,17 @@
 
 SKILL.md uses plain words for three things your agent does with its own tools:
 
-- **`<skill>`**: the absolute directory that holds the loaded SKILL.md.
+- **`<skill>`**: the absolute directory that holds the loaded SKILL.md. Claude Code and Grok Build expand `${CLAUDE_SKILL_DIR}` to it in the skill text; other agents show the path in the skill listing (table below).
 - **A fresh-context subagent**: a child agent that starts with no memory of this conversation. The term audit needs one. Chapter work uses one per chapter.
 - **Send fixes back to the same subagent**: continue a chapter subagent so it keeps its chapter context.
 
-No agent runs commands from the skill directory, so always write the full path: `sh <skill>/scripts/kinesis`, or `<skill>\scripts\kinesis.cmd` from PowerShell (with `&` before the quoted path) or cmd on native Windows.
+No agent runs commands from the skill directory, so always write the full path: `sh <skill>/scripts/kinesis`. On native Windows, use `& '<skill>\scripts\kinesis.ps1'` in PowerShell or `"<skill>\scripts\kinesis.cmd"` in cmd.
+
+Windows quoting:
+
+- PowerShell: put every argument in single quotes, for example `--only '01,02'`. PowerShell reads an unquoted `01,02` as a list of numbers, and `kinesis.ps1` refuses it. If PowerShell says running scripts is disabled on this system, run `Set-ExecutionPolicy -Scope Process Bypass -Force; & '<skill>\scripts\kinesis.ps1' …` as one command. It changes the policy for that PowerShell process only.
+- cmd: put double quotes around an argument with spaces or `& | < > ^`, and write a `"` inside it as `\"`. In a batch file, write `%` as `%%`.
+- The commands kinesis prints on Windows (recovery steps, `brief`) are PowerShell commands that run the current Bun directly.
 
 | Agent | `<skill>` comes from | Fresh-context subagent | Parallel | Send fixes back |
 |---|---|---|---|---|

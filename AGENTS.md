@@ -15,7 +15,7 @@
 - No symlinks under `skills/`. Codex drops them when it copies a plugin.
 - SKILL.md frontmatter holds only `name`, `description`, `license`, `compatibility` and `metadata`.
 - Keep SKILL.md and `references/` harness-neutral. Do not name one agent's tools there; put per-agent detail in `references/harnesses.md`.
-- Write every command as `sh <skill>/scripts/kinesis …`. Never a fixed path to a clone, never without `sh` (`gh skill` and Codex copies lose the execute bit). Native Windows uses `<skill>\scripts\kinesis.cmd …` (backslashes, `.cmd`); keep its flags in step with the `sh` launcher.
+- Write every command as `sh <skill>/scripts/kinesis …`. Never a fixed path to a clone, never without `sh` (`gh skill` and Codex copies lose the execute bit). Native Windows uses `& '<skill>\scripts\kinesis.ps1' …` in PowerShell and `"<skill>\scripts\kinesis.cmd" …` in cmd (backslashes); keep their flags in step with the `sh` launcher, and keep both stored with CRLF in git (`-text`).
 - The CLI never writes into the skill folder: `bootstrap.ts` installs packages into `$KINESIS_DEPS`, else `$XDG_CACHE_HOME/kinesis/deps`, else `~/.cache/kinesis/deps` (`%LOCALAPPDATA%\kinesis\deps` on Windows). A local `bun install` in `skills/kinesis/scripts` is only for typechecking.
 - License: MIT (`LICENSE`, SKILL.md `license`, `.claude-plugin/plugin.json` and `.antigravity-plugin/plugin.json` `license`).
 

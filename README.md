@@ -158,10 +158,14 @@ sh <skill>/scripts/kinesis doctor            # one ok/FAIL line per check, with 
 sh <skill>/scripts/kinesis doctor --install  # also downloads the Chromium headless shell
 ```
 
-On native Windows, use `kinesis.cmd` (Git Bash and WSL use `sh` as above):
+On native Windows, use `kinesis.ps1` in PowerShell and `kinesis.cmd` in cmd (Git Bash and WSL use `sh` as above):
 
 ```powershell
-& "<skill>\scripts\kinesis.cmd" doctor       # PowerShell; in cmd, drop the leading &
+& '<skill>\scripts\kinesis.ps1' doctor        # PowerShell: put every argument in single quotes
+```
+
+```bat
+"<skill>\scripts\kinesis.cmd" doctor
 ```
 
 Run the launcher through `sh`: some installers (`gh skill`, Codex `$skill-installer`) copy it without its execute bit. The first command installs the CLI's packages into `~/.cache/kinesis/deps` (or `$XDG_CACHE_HOME/kinesis/deps`, or `$KINESIS_DEPS`; `%LOCALAPPDATA%\kinesis\deps` on Windows), so the skill folder can stay read-only.
@@ -193,9 +197,13 @@ Details: [SKILL.md](skills/kinesis/SKILL.md) (workflow, markup, commands), [teac
 
 ## Windows notes
 
-- Bun must be 1.4.4 or later (`bun upgrade`). Older Bun cannot talk to Chromium on Windows, so `kinesis.cmd` refuses to start with it.
-- `kinesis.cmd` runs Bun with `--no-env-file --config=NUL`, the Windows form of the `sh` launcher's flags: a `.env` or `bunfig.toml` in the current folder cannot change kinesis.
-- `brief` and the commands kinesis prints use `bun --no-env-file --config=NUL "<path>/kinesis.ts"`, with paths double-quoted and forward slashes, so they paste into PowerShell, cmd, or Git Bash.
+- Bun must be 1.4.4 or later (`bun upgrade`). Older Bun cannot talk to Chromium on Windows, so `kinesis.ps1` and `kinesis.cmd` refuse to start with it.
+- Both launchers run Bun with `--no-env-file --config=NUL`, the Windows form of the `sh` launcher's flags: a `.env` or `bunfig.toml` in the current folder cannot change kinesis.
+- `kinesis.ps1` passes every argument to the CLI unchanged, including empty ones, double quotes and trailing backslashes, which Windows PowerShell 5.1 alters on a native command line. Put each argument in single quotes: PowerShell reads an unquoted `01,02` as a list of numbers, and the launcher refuses it.
+- If PowerShell says running scripts is disabled, run `Set-ExecutionPolicy -Scope Process Bypass -Force; & '<skill>\scripts\kinesis.ps1' doctor` as one command. It changes the policy for that PowerShell process only.
+- `kinesis.cmd` passes its arguments to Bun as cmd gave them. Quote for cmd: double quotes around spaces and `& | < > ^`, `\"` for a quote inside an argument, `%%` for `%` in a batch file.
+- `brief` and the commands kinesis prints are PowerShell commands that run the current Bun: `& '<bun.exe>' --no-env-file --config=NUL '<skill>\scripts\kinesis.ts' …`, with every path in single quotes.
+- Chapter ids, slugs and titles that would name a Windows device (`CON`, `PRN`, `AUX`, `NUL`, `COM0`-`COM9`, `LPT0`-`LPT9`, with any extension) are refused on every platform, since the output may be copied to Windows.
 - Publishing replaces the `.mp4` by rename. Close the video in any player before you rerun `final` or `render`; a locked file fails after short retries.
 - The symlink safety tests need Windows Developer Mode. Without it they are skipped.
 - Captions use Segoe UI Semibold, which ships with Windows.
@@ -242,7 +250,7 @@ The CLI installs a fresh package set in its cache by itself when `package.json` 
 ```text
 skills/kinesis/            the skill; the only folder installers copy
   SKILL.md, references/
-  scripts/kinesis          launcher (kinesis.cmd on Windows); scripts/kinesis.ts is the CLI
+  scripts/kinesis          launcher (kinesis.ps1 and kinesis.cmd on Windows); scripts/kinesis.ts is the CLI
 dev/                       probes and checks, not shipped
 docs/                      README images and demo, not shipped
 .claude-plugin/            plugin and marketplace manifests

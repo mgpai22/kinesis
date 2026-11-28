@@ -68,9 +68,20 @@ OMP reads `~/.agents/skills`, so `npx skills add mgpai22/kinesis -g` works. Or i
 Upgrading from 0.1.0: first move the old copy out of `~/.omp/agent/skills/kinesis` (and any profile copy such as `~/.omp/profiles/<name>/agent/skills/kinesis`). OMP prefers that copy, and it calls a CLI path that no longer exists.
 </details>
 
+<details><summary>Antigravity (CLI <code>agy</code>, App, IDE)</summary>
+
+```sh
+agy plugin install https://github.com/mgpai22/kinesis
+```
+
+This puts the plugin in `~/.gemini/config/plugins/kinesis`. The CLI and the App read that folder.
+
+For the IDE, or to install only the skill: `npx skills add mgpai22/kinesis -g -a antigravity`. It copies the skill to `~/.gemini/config/skills/kinesis`, the global skill folder of the CLI, the App and the IDE. The App and the IDE do not read `~/.agents/skills`. `agy` 1.5.16 and later does, so a plain `npx skills add mgpai22/kinesis -g` covers the CLI only.
+</details>
+
 <details><summary>Gemini CLI</summary>
 
-Gemini CLI reads `~/.agents/skills`. Use `npx skills add mgpai22/kinesis -g`, or:
+Gemini CLI reads `~/.agents/skills` (from its docs; not tested here). Use `npx skills add mgpai22/kinesis -g`, or:
 
 ```sh
 gemini skills install https://github.com/mgpai22/kinesis --path skills/kinesis
@@ -185,6 +196,7 @@ A piano and pad score made for each video, ducked under the voice. Set these in 
 - GitHub CLI: `gh skill update kinesis`.
 - Plugins (Claude Code, Codex, Grok Build, OMP): update the marketplace. Plugins update only when the version in `.claude-plugin/plugin.json` changes.
 - Codex `$skill-installer`: it will not overwrite, so remove `~/.codex/skills/kinesis` first, then install again.
+- Antigravity plugin: `agy plugin uninstall kinesis`, then install again.
 - Gemini CLI: `gemini skills uninstall kinesis`, then install again.
 - Manual: `git pull` in the clone.
 
@@ -199,6 +211,7 @@ skills/kinesis/            the skill; the only folder installers copy
 dev/                       probes and checks, not shipped
 docs/                      README images and demo, not shipped
 .claude-plugin/            plugin and marketplace manifests
+.antigravity-plugin/       Antigravity plugin manifest
 ```
 
 Before you commit:

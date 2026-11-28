@@ -9,6 +9,7 @@
 - Add `kinesis doctor`: checks Bun, ffmpeg with libass, ffprobe, the Chromium headless shell (`--install` downloads it), the Fish key and Fish reachability, and prints fix commands.
 - Make SKILL.md work in any agent: `<skill>` paths, plain subagent wording, and `references/harnesses.md` for per-agent tools.
 - Add `.claude-plugin/` plugin and marketplace manifests for Claude Code, Codex, Grok Build, Copilot and OMP.
+- Add `.antigravity-plugin/plugin.json`, so `agy plugin install https://github.com/mgpai22/kinesis` installs kinesis for the Antigravity CLI and App, and document `~/.gemini/config/skills` for the IDE.
 - Add CI and `dev/check-skill.ts`: frontmatter, one version everywhere, and a typecheck.
 - Remove `install-skill`; the clone path no longer goes into SKILL.md.
 

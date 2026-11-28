@@ -17,7 +17,8 @@ No agent runs commands from the skill directory, so always write the full path: 
 | OpenBot | the wrapped CLI's rule (Claude Code, Codex, Grok Build) | `start_task`, or the wrapped CLI's subagents | yes, up to 8 tasks | use the wrapped CLI's rule |
 | OMP | the `[Skill directory: …]` line, or `skill://kinesis` | `task` tool, all chapters in one `tasks[]` batch | yes | `write` to `agent://<id>` |
 | GitHub Copilot | the skill's base directory | `/fleet` | yes | ask `/fleet` to rerun that chapter with the fix |
-| Gemini CLI | the skill folder added on activation | an agent in `.gemini/agents/`, called as a tool or `@name` | not verified | start a new call with the brief and the fix |
+| Gemini CLI (from docs; not tested) | the skill folder added on activation | an agent in `.gemini/agents/`, called as a tool or `@name` | not verified | start a new call with the brief and the fix |
+| Antigravity (CLI `agy`, App, IDE) | the SKILL.md path in the skill list; resolve paths from its folder | `invoke_subagent`; it starts with no parent history | yes, background | send a message to the same subagent; an idle one wakes up |
 | OpenCode | the base directory returned by the `skill` tool | an agent with `mode: subagent` | yes, always background | start a new subagent with the brief and the fix |
 
 Gemini CLI subagents cannot start other subagents. Give a chapter subagent only its own chapter.
@@ -40,4 +41,5 @@ If your agent cannot start subagents:
 - OMP: <https://github.com/can1357/oh-my-pi> (`docs/skills.md`, `docs/tools/task.md`)
 - GitHub Copilot: <https://docs.github.com/en/copilot/concepts/agents/about-agent-skills>, <https://docs.github.com/en/copilot/concepts/agents/copilot-cli/fleet>
 - Gemini CLI: <https://geminicli.com/docs/cli/skills/>, <https://geminicli.com/docs/core/subagents/>
+- Antigravity: <https://antigravity.google/docs/skills/>, <https://antigravity.google/docs/customization-discovery/>, <https://antigravity.google/docs/subagents/>, <https://antigravity.google/docs/build-plugins/>
 - OpenCode: <https://opencode.ai/docs/skills>, <https://opencode.ai/docs/agents>

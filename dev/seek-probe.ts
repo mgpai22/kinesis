@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type * as Playwright from 'playwright';
+import { launchChromium } from '../skills/kinesis/scripts/src/browser.ts';
 
 const scripts = path.join(import.meta.dir, '..', 'skills', 'kinesis', 'scripts');
 // Playwright lives in the skill's node_modules, not next to this file, so resolve it from there.
@@ -45,7 +46,7 @@ window.scene = V => {
 </script></body></html>`);
 
 const ids = ['a', 'b', 'c', 'd', 'k', 'lazy', 'pkt', 'lib', 'h', 'hr', 'x', 'lbl'];
-const browser = await chromium.launch({ headless: true });
+const browser = await launchChromium(chromium);
 const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
 // The page globals runtime.js defines; the probe page is ours, so the cast is the boundary.
 type Rt = { __CHAPTER: unknown; __ready: Promise<unknown>; __seek: (t: number) => Promise<void> };

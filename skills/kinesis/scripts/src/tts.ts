@@ -1,9 +1,11 @@
-import { deepStrictEqual, equal, rejects, throws } from 'node:assert/strict';
+import { deepStrictEqual, equal, notEqual, rejects, throws } from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { constants, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fishKey } from './env.ts';
+import { renameOver } from './fsx.ts';
 import { assess, transcribe } from './voicecheck.ts';
 import { DEFAULT_MODEL, DEFAULT_TONE, DEFAULT_VOICE, type Storyboard, type Take, type TakeWord } from './types.ts';
 import { isSilent, normWord, spokenTokens, spokenWords } from './words.ts';
@@ -277,6 +279,9 @@ export function fishTextHash(narration: string, tone: string): string {
   return sha1([toFishText(narration, tone).text, TAKE_VERSION]);
 }
 
+// The hash a take pointer holds. Render uses a take only while its pointer hash matches its json and the narration.
+export const takeHash = (model: string, voice: string, source: string) => sha1([model, voice, source]);
+
 // A cue lands on the start of word `index`, or on the end of the last word.
 function cueTimes(cueAt: Record<string, number>, words: readonly TakeWord[]): Record<string, number> {
   const cues: Record<string, number> = Object.create(null);
@@ -286,47 +291,172 @@ function cueTimes(cueAt: Record<string, number>, words: readonly TakeWord[]): Re
 
 const takeJson = (take: Take) => JSON.stringify(take, null, 2) + '\n';
 
-async function cachedTake(path: string, hash: string): Promise<{ take: Take; audio: Buffer<ArrayBuffer> } | undefined> {
-  try {
-    if ((await readFile(`${path}.hash`, 'utf8')).trim() !== hash) return;
-    const audio = await readFile(`${path}.wav`);
-    return { take: JSON.parse(await readFile(`${path}.json`, 'utf8')) as Take, audio };
-  } catch (error) {
-    if (error instanceof SyntaxError || error instanceof Error && 'code' in error && error.code === 'ENOENT') return;
-    throw error;
-  }
+// Takes in work/audio/. Every take is written once into its own generation folder, <id>/<gen>/ (take.wav and
+// take.json), and never changed; once replaced it gains <gen>/retired. The pointer <id>.take ({gen, hash}) names the
+// live generation; renaming a new pointer over it is the only commit, so a reader that resolved a pointer keeps a
+// whole take. A failed take is its own generation in <id>/failed/<gen>/, and <id>.failed names the latest; render
+// refuses a chapter whose failed pointer is newer than its take pointer. Generation names sort by creation time.
+// Writers hold <id>.lock, a folder.
+interface Pointer { gen: string; hash: string }
+const GEN = /^\d{13}-[0-9a-f]{8}$/;
+const missing = (e: unknown) => (e as NodeJS.ErrnoException)?.code === 'ENOENT';
+
+function readPointer(file: string): Pointer | undefined {
+  let p: Partial<Pointer> | null;
+  try { p = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { if (missing(e) || e instanceof SyntaxError) return; throw e; }
+  return typeof p?.gen === 'string' && GEN.test(p.gen) && typeof p.hash === 'string' ? p as Pointer : undefined;
 }
 
-// Replace audio/<id>.{wav,json,hash}. Everything goes to unique temps first; the old hash and json are removed
-// before the new wav lands and the hash lands last, so a crash leaves a cache miss (re-voice), never an old
-// json or hash paired with a new wav.
-// ponytail: no lock, so two tts processes voicing one chapter at once can interleave renames; add a lock file if that happens.
-async function commitTake(path: string, audio: Buffer, take: Take, hash: string): Promise<void> {
-  const temp = `${path}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(`${temp}.wav`, audio);
-    await writeFile(`${temp}.json`, takeJson(take));
-    await writeFile(`${temp}.hash`, hash + '\n');
-    await rm(`${path}.hash`, { force: true });
-    await rm(`${path}.json`, { force: true });
-    for (const ext of ['wav', 'json', 'hash']) await rename(`${temp}.${ext}`, `${path}.${ext}`);
-  } finally { for (const ext of ['wav', 'json', 'hash']) await rm(`${temp}.${ext}`, { force: true }); }
+export interface LiveTake { take: Take; wav: string; gen: string; hash: string }
+let fault = (_step: string) => {};   // the self-check throws from, or acts at, chosen steps
+
+// Chapter `id` as render sees it. live: the take its pointer names, when pointer, json and wav agree with each other and
+// with `source`. failed: the failed take's json, when the last voice check failed after the live take was committed.
+// present: some take file exists, committed or not.
+export function readTake(audio: string, id: string, source: string): { live?: LiveTake; failed?: string; present: boolean } {
+  // .failed first: a commit between the two reads then yields a take newer than that failure, never an old take
+  // whose failure was removed in between.
+  const bad = readPointer(join(audio, `${id}.failed`));
+  fault('between pointers');
+  const ref = readPointer(join(audio, `${id}.take`));
+  const present = [`${id}.take`, `${id}.failed`, id, `${id}.json`, `${id}.wav`].some(name => existsSync(join(audio, name)));
+  const failed = bad && (!ref || bad.gen > ref.gen) ? join(audio, id, 'failed', bad.gen, 'take.json') : undefined;
+  if (!ref) return { failed, present };
+  const dir = join(audio, id, ref.gen), wav = join(dir, 'take.wav');
+  let take: Take | null;
+  try { take = JSON.parse(readFileSync(join(dir, 'take.json'), 'utf8')); } catch (e) { if (missing(e) || e instanceof SyntaxError) return { failed, present }; throw e; }
+  if (take?.source !== source || ref.hash !== takeHash(take.model, take.voice, source) || !existsSync(wav)) return { failed, present };
+  return { live: { take, wav, gen: ref.gen, hash: ref.hash }, failed, present };
+}
+
+const notFolder = (p: string) => new Error(`${p} is not a folder (a symlink?); remove it and rerun tts`);
+
+// Cleanup: an error is logged, never thrown, so it cannot hide the error or result that led here.
+async function tidy(log: (...a: unknown[]) => void, what: string, fn: () => Promise<unknown>): Promise<void> {
+  try { fault(`tidy ${what}`); await fn(); } catch (e) { log(`could not ${what}: ${e instanceof Error ? e.message : e}`); }
+}
+
+async function writeSynced(file: string, data: string | Uint8Array): Promise<void> {
+  const handle = await open(file, 'wx');
+  try { await handle.writeFile(data); await handle.sync(); } finally { await handle.close(); }
 }
 
 // Write a unique temp beside dst and rename it over dst, so a symlink planted at dst is replaced, not followed.
 async function putFile(dst: string, data: string | Uint8Array): Promise<void> {
   const temp = `${dst}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temp, data, { flag: 'wx' });
-    await rename(temp, dst);
+    await writeSynced(temp, data);
+    await renameOver(temp, dst);
   } finally { await rm(temp, { force: true }); }
+}
+
+// One process at a time per chapter: mkdir is atomic, so the folder is the lock. The holder refreshes its time, so
+// only a lock left by a dead process goes stale; that one is reported, never taken over.
+const LOCK_STALE_MS = 10 * 60_000;
+async function locked<T>(lock: string, log: (...a: unknown[]) => void, fn: () => Promise<T>): Promise<T> {
+  for (let waited = false; ; waited = true) {
+    try { await mkdir(lock); break; } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
+    let age = 0;
+    try {
+      const s = await lstat(lock);
+      if (!s.isDirectory()) throw notFolder(lock);
+      age = Date.now() - s.mtimeMs;
+    } catch (e) { if (missing(e)) continue; throw e; }
+    if (age > LOCK_STALE_MS) throw new Error(`Another tts run has held ${lock} for over 10 minutes; if none is running, remove that folder and rerun tts.`);
+    if (!waited) log(`waiting for another tts run to release ${lock} (if none is running, remove that folder)`);
+    await Bun.sleep(250);
+  }
+  const beat = setInterval(() => { const now = new Date(); utimes(lock, now, now).catch(() => {}); }, 60_000);
+  try { return await fn(); } finally {
+    clearInterval(beat);
+    await tidy(log, `remove lock ${lock}`, () => rm(lock, { recursive: true, force: true }));
+  }
+}
+
+// Write a new generation of chapter `id` (audio: wav bytes, or a committed wav to link) and point <id>.<kind> at it.
+// Before the pointer swap nothing visible changes and the partial generation is removed. After it, old generations go:
+// every failed take but the newest 3, and a take only on proof it has been out of use for over an hour. Each take that
+// is not live and has no <gen>/retired gets one with the current time (the take just replaced, or one a crashed
+// commit left behind), and a take goes once that time is over an hour old, so a stitch that resolved an older pointer
+// keeps its files that long. A record that cannot be read or written keeps the take. A passing take also removes
+// <id>.failed.
+const KEEP_MS = 60 * 60_000;
+async function expired(dir: string, log: (...a: unknown[]) => void): Promise<boolean> {
+  const record = join(dir, 'retired');
+  let since: number;
+  try { since = Date.parse((await readFile(record, 'utf8')).trim()); } catch (e) {
+    if (missing(e)) await tidy(log, `record retirement of ${dir}`, () => putFile(record, new Date(Date.now()).toISOString() + '\n'));
+    return false;
+  }
+  return Date.now() - since > KEEP_MS;   // NaN (an unreadable record) keeps it
+}
+async function commit(audio: string, id: string, kind: 'take' | 'failed', data: Buffer | string, take: Take, hash: string, log: (...a: unknown[]) => void): Promise<void> {
+  const parent = kind === 'take' ? join(audio, id) : join(audio, id, 'failed'), pointer = join(audio, `${id}.${kind}`);
+  // Names sort by creation time (zero-padded milliseconds, then random hex), and a new name always sorts after both
+  // pointers, so a failure and a take written in the same millisecond still compare in the order they happened.
+  const ms = Math.max(Date.now(), ...['take', 'failed'].map(k => Number(readPointer(join(audio, `${id}.${k}`))?.gen.slice(0, 13) ?? -1) + 1));
+  const gen = `${String(ms).padStart(13, '0')}-${randomUUID().slice(0, 8)}`, dir = join(parent, gen), wav = join(dir, 'take.wav');
+  let made = false, swapped = false;
+  try {
+    // A plain mkdir never follows a symlink planted at its own path, and lstat refuses one, so nothing is written
+    // outside audio/. The generation itself is new.
+    for (const folder of new Set([audio, join(audio, id), parent])) {
+      await mkdir(folder).catch(e => { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; });
+      if (!(await lstat(folder)).isDirectory()) throw notFolder(folder);
+    }
+    fault('gen');
+    await mkdir(dir);
+    made = true;
+    fault('wav');
+    if (typeof data === 'string') await link(data, wav).catch(() => copyFile(data, wav, constants.COPYFILE_EXCL));
+    else await writeSynced(wav, data);
+    fault('json');
+    await writeSynced(join(dir, 'take.json'), takeJson(take));
+    fault('pointer');
+    await putFile(pointer, JSON.stringify({ gen, hash }) + '\n');
+    swapped = true;
+  } finally {
+    if (made && !swapped) await tidy(log, `remove partial take ${dir}`, () => rm(dir, { recursive: true, force: true }));
+  }
+  if (kind === 'take') await tidy(log, `remove ${id}.failed`, () => rm(join(audio, `${id}.failed`), { force: true }));
+  let gens: string[] = [];
+  await tidy(log, `list ${parent}`, async () => {
+    // Only real folders: a link or junction with a generation name is skipped, never stamped, followed or removed.
+    for (const entry of await readdir(parent, { withFileTypes: true })) {
+      if (!GEN.test(entry.name)) continue;
+      const s = entry.isDirectory() && !entry.isSymbolicLink() ? await lstat(join(parent, entry.name)) : undefined;
+      if (s?.isDirectory() && !s.isSymbolicLink()) gens.push(entry.name);
+      else log(`skipped ${join(parent, entry.name)}: not a folder (a symlink?)`);
+    }
+    gens.sort();
+  });
+  for (const [i, name] of gens.entries()) {
+    const old = kind === 'failed' ? i < gens.length - 3 : name !== gen && await expired(join(parent, name), log);
+    if (old) await tidy(log, `remove old take ${join(parent, name)}`, () => rm(join(parent, name), { recursive: true, force: true }));
+  }
+}
+
+// Takes made before generations: audio/<id>.wav, .json and .hash. A committed one (hash matches its json) becomes the
+// live generation, then the flat files go; anything else is left alone and ignored.
+async function migrate(audio: string, id: string, log: (...a: unknown[]) => void): Promise<boolean> {
+  const flat = join(audio, id);
+  let take: Take, hash: string;
+  try {
+    hash = (await readFile(`${flat}.hash`, 'utf8')).trim();
+    take = JSON.parse(await readFile(`${flat}.json`, 'utf8'));
+  } catch (e) { if (missing(e) || e instanceof SyntaxError) return false; throw e; }
+  if (hash !== takeHash(take?.model, take?.voice, take?.source) || !existsSync(`${flat}.wav`)) return false;
+  await commit(audio, id, 'take', `${flat}.wav`, take, hash, log);
+  for (const ext of ['hash', 'json', 'wav']) await tidy(log, `remove ${flat}.${ext}`, () => rm(`${flat}.${ext}`, { force: true }));
+  return true;
 }
 
 export async function voiceChapters(work: string, sb: Storyboard, opts: { force?: boolean; model?: string; voice?: string; check?: boolean }, log: (...a: unknown[]) => void): Promise<void> {
   const errors = lintNarration(sb);
   if (errors.length) throw new Error(errors.join('\n'));
-  const directory = join(work, 'audio'), failedDirectory = join(directory, 'failed');
+  const directory = join(work, 'audio');
   await mkdir(directory, { recursive: true });
+  if (!(await lstat(directory)).isDirectory()) throw notFolder(directory);   // before any lock is made in it
   const model = opts.model ?? sb.model ?? DEFAULT_MODEL;
   const voice = opts.voice ?? sb.voice ?? DEFAULT_VOICE;
   const tone = sb.tone ?? DEFAULT_TONE;
@@ -338,30 +468,33 @@ export async function voiceChapters(work: string, sb: Storyboard, opts: { force?
   const jobs = Number(process.env.KINESIS_JOBS ?? 4);
   if (!Number.isInteger(jobs) || jobs < 1) throw new Error('KINESIS_JOBS must be a positive integer');
   async function chapterVoice(chapter: Storyboard['chapters'][number]): Promise<void> {
-    if (isSilent(chapter.text)) { log(chapter.id, '(no narration)'); return; }
+    const id = chapter.id;
+    if (isSilent(chapter.text)) { log(id, '(no narration)'); return; }
     const prepared = toFishText(chapter.text, tone);
     const source = fishTextHash(chapter.text, tone);
     // Moving a {cue} keeps the take: cue times and the cue check are recomputed from stored words and ASR.
-    const hash = sha1([model, voice, source]);
-    const path = join(directory, chapter.id);
+    const hash = takeHash(model, voice, source);
     const cueRefs = (cues: Record<string, number>) => Object.fromEntries(Object.entries(prepared.cueAt).map(([name, index]) => [name, { index, t: cues[name]! }]));
-    const cached = opts.force ? undefined : await cachedTake(path, hash);
-    let stale: Take | undefined;   // the cached take, with the recheck it just failed
+    if (!existsSync(join(directory, `${id}.take`)) && await migrate(directory, id, log)) log(id, `(moved the take into audio/${id}/)`);
+    const state = readTake(directory, id, source);
+    const cached = !opts.force && state.live?.hash === hash ? state.live : undefined;
     if (cached) {
       const { take } = cached, cues = cueTimes(prepared.cueAt, take.words);
       const updated: Take = { ...take, cues };
       if (checking) {
-        updated.asr ??= await transcribe(cached.audio, apiKey());
+        updated.asr ??= await transcribe(await readFile(cached.wav), apiKey());
         updated.check = { ...assess(take.words, updated.asr, cueRefs(cues)), retried: take.check?.retried ?? false };
       } else if (JSON.stringify(cues) !== JSON.stringify(take.cues)) delete updated.check;
       if (!checking || updated.check!.ok) {
-        const changed = takeJson(updated) !== takeJson(take);
-        if (changed) await putFile(`${path}.json`, takeJson(updated));
-        log(chapter.id, changed ? '(cached take, cues or check updated)' : '(cached)');
+        // A newer failed take makes render refuse this one, so a pass commits it again, after the failure.
+        const changed = takeJson(updated) !== takeJson(take) || !!state.failed;
+        if (changed) await commit(directory, id, 'take', cached.wav, updated, hash, log);
+        log(id, changed ? '(cached take, cues or check updated)' : '(cached)');
         return;
       }
-      stale = updated;
-      log(chapter.id, '(cached take fails the voice check; re-voicing)');
+      // Render refuses the cached take from here on, even if the re-voice below throws.
+      await commit(directory, id, 'failed', cached.wav, updated, hash, log);
+      log(id, '(cached take fails the voice check; re-voicing)');
     }
     const display = spokenTokens(chapter.text).map(token => token.display);
     async function makeTake(): Promise<{ take: Take; audio: Buffer<ArrayBuffer> }> {
@@ -376,51 +509,31 @@ export async function voiceChapters(work: string, sb: Storyboard, opts: { force?
       }
       return { take, audio: result.audio };
     }
-    const failedFiles = ['wav', 'json', 'previous.wav', 'previous.json'].map(ext => join(failedDirectory, `${chapter.id}.${ext}`));
-    let committed = false, wroteFailed = false;
-    try {
-      let selected = await makeTake();
-      if (selected.take.check && !selected.take.check.ok) {
-        selected = await makeTake();
-        selected.take.check!.retried = true;
-      }
-      const check = selected.take.check;
-      const summary = [`${selected.take.speech.toFixed(2)}s`, check ? `wer ${check.wer.toFixed(3)} drift ${check.cueDrift.toFixed(2)}s${check.retried ? ' (re-voiced)' : ''}` : ''];
-      if (check && !check.ok) {
-        // Never cached: kept only so the failure can be heard and read.
-        await mkdir(failedDirectory, { recursive: true });
-        await putFile(failedFiles[0]!, selected.audio);
-        await putFile(failedFiles[1]!, takeJson(selected.take));
-        wroteFailed = true;
-        failed.push(chapter.id);
-        log(chapter.id, ...summary, `(voice check failed${check.missingCues.length ? `, missing cues ${check.missingCues.join(' ')}` : ''}; take in audio/failed/)`);
-        return;
-      }
-      await commitTake(path, selected.audio, selected.take, hash);
-      committed = true;
-      for (const file of failedFiles) await rm(file, { force: true });
-      log(chapter.id, ...summary);
-    } finally {
-      if (stale && !committed) {
-        // The cached take failed its recheck: take it out of audio/ (hash first) even when the re-voice threw, so
-        // render stops. With no fresh failed take it becomes audio/failed/<id>.*, the failed-voice marker.
-        const [wavTo, jsonTo] = wroteFailed ? [failedFiles[2]!, failedFiles[3]!] : [failedFiles[0]!, failedFiles[1]!];
-        await mkdir(failedDirectory, { recursive: true });
-        await rm(`${path}.hash`, { force: true });
-        await putFile(jsonTo, takeJson(stale));
-        await rm(`${path}.json`, { force: true });
-        await rename(`${path}.wav`, wavTo);
-      }
+    let selected = await makeTake();
+    if (selected.take.check && !selected.take.check.ok) {
+      selected = await makeTake();
+      selected.take.check!.retried = true;
     }
+    const check = selected.take.check;
+    const summary = [`${selected.take.speech.toFixed(2)}s`, check ? `wer ${check.wer.toFixed(3)} drift ${check.cueDrift.toFixed(2)}s${check.retried ? ' (re-voiced)' : ''}` : ''];
+    if (check && !check.ok) {
+      // Kept only so the failure can be heard and read; render refuses the chapter until a take passes.
+      await commit(directory, id, 'failed', selected.audio, selected.take, hash, log);
+      failed.push(id);
+      log(id, ...summary, `(voice check failed${check.missingCues.length ? `, missing cues ${check.missingCues.join(' ')}` : ''}; take in audio/${id}/failed/)`);
+      return;
+    }
+    await commit(directory, id, 'take', selected.audio, selected.take, hash, log);
+    log(id, ...summary);
   }
   await Promise.all(Array.from({ length: Math.min(4, jobs, sb.chapters.length) }, async () => {
     while (next < sb.chapters.length) {
       const chapter = sb.chapters[next++];
-      if (chapter) await chapterVoice(chapter);
+      if (chapter) await locked(join(directory, `${chapter.id}.lock`), log, () => chapterVoice(chapter));
     }
   }));
   if (failed.length) {
-    throw new Error(`Voice check failed after a retry: ${failed.join(', ')}. Takes are in audio/failed/ for diagnosis and were not cached; fix the narration and rerun tts, or pass --no-check.`);
+    throw new Error(`Voice check failed after a retry: ${failed.join(', ')}. Each failed take is in audio/<id>/failed/ for diagnosis and is not used; fix the narration and rerun tts, or pass --no-check.`);
   }
 }
 
@@ -501,77 +614,265 @@ if (import.meta.main) {
     if (String(url).endsWith('/v1/asr')) return Response.json({ segments: heard.map((text, i) => ({ text, start: i * 0.3, end: i * 0.3 + 0.3 })) });
     return new Response(sse(chunk(0, 0, 1, 1, ['One', 'two,', 'three.'].map((text, i) => ({ text, start: i * 0.3, end: i * 0.3 + 0.3 })))));
   }) as typeof fetch;
-  const work = await mkdtemp(join(tmpdir(), 'kinesis-tts-'));
+  const work = await mkdtemp(join(tmpdir(), 'kinesis-tts-')), audio = join(work, 'audio');
   const storyboard = (narration: string) => ({ tone: '', chapters: [{ id: 'c1', title: 'C', narration, text: narration }] }) as unknown as Storyboard;
-  const quiet = () => {};
-  const readTake = async () => JSON.parse(await readFile(join(work, 'audio/c1.json'), 'utf8')) as Take;
-  // Failure diagnostics replace symlinks planted at their names instead of writing through them.
+  let lines: string[] = [];
+  const quiet = (...a: unknown[]) => { lines.push(a.join(' ')); };
+  // Same words, so the same source and take; only the cue moves.
+  const narration = 'One {c} two, three.', moved = 'One two, {c} three.';
+  const state = (text = narration) => readTake(audio, 'c1', fishTextHash(text, ''));
+  const liveTake = (text = narration) => { const { live } = state(text); if (!live) throw new Error('no live take'); return live; };
+  const gens = async (sub = '') => (await readdir(join(audio, 'c1', sub)).catch(() => [] as string[])).filter(name => GEN.test(name)).sort();
+  // Pointers replace symlinks planted at their names instead of writing through them.
   const victim = `${work}.victim`;
   await writeFile(victim, 'victim');
-  const plant = async (...names: string[]) => { for (const name of names) await symlink(victim, join(work, 'audio/failed', name)); };
-  const replaced = async (...names: string[]) => {
-    equal(await readFile(victim, 'utf8'), 'victim');
-    for (const name of names) equal((await lstat(join(work, 'audio/failed', name))).isFile(), true, name);
-  };
-  await mkdir(join(work, 'audio/failed'), { recursive: true });
-  await plant('c1.wav', 'c1.json');
-  // A take whose check fails twice is never cached: it goes to audio/failed/ and the run throws.
+  await mkdir(audio);
+  for (const name of ['c1.take', 'c1.failed']) {
+    try { await symlink(victim, join(audio, name)); } catch (e) {
+      // Windows without Developer Mode refuses file symlinks (EPERM): plant nothing, and the checks below pass trivially.
+      if (process.platform !== 'win32' || (e as NodeJS.ErrnoException).code !== 'EPERM') throw e;
+      console.log('skipping symlink checks: enable Windows Developer Mode to run them');
+      break;
+    }
+  }
+  // A take whose check fails twice is never used: it becomes a failed generation and the run throws.
   heard = ['one', 'three'];
-  await rejects(voiceChapters(work, storyboard('One {c} two, three.'), {}, quiet), /Voice check failed after a retry: c1/);
-  deepStrictEqual((await readdir(join(work, 'audio'))).sort(), ['failed']);
-  deepStrictEqual((await readdir(join(work, 'audio/failed'))).sort(), ['c1.json', 'c1.wav']);
-  await replaced('c1.wav', 'c1.json');
-  // A passing take is committed with its source, display tokens and ASR words; the failed copy goes.
+  await rejects(voiceChapters(work, storyboard(narration), {}, quiet), /Voice check failed after a retry: c1/);
+  equal(state().live, undefined);
+  equal((JSON.parse(await readFile(state().failed!, 'utf8')) as Take).check?.ok, false);
+  equal((await gens('failed')).length, 1);
+  // A passing take is committed with its source, display tokens and ASR words; it replaces the failed pointer.
   heard = ['one', 'two', 'three'];
-  await voiceChapters(work, storyboard('One {c} two, three.'), {}, quiet);
-  deepStrictEqual((await readdir(join(work, 'audio'))).sort(), ['c1.hash', 'c1.json', 'c1.wav', 'failed']);
-  deepStrictEqual(await readdir(join(work, 'audio/failed')), []);
-  let take = await readTake();
-  equal(take.source, fishTextHash('One {c} two, three.', ''));
+  await voiceChapters(work, storyboard(narration), {}, quiet);
+  equal(await readFile(victim, 'utf8'), 'victim');
+  equal((await lstat(join(audio, 'c1.take'))).isFile(), true);
+  deepStrictEqual((await readdir(audio)).sort(), ['c1', 'c1.take']);
+  let take = liveTake().take;
+  equal(state().failed, undefined);
+  equal(take.source, fishTextHash(narration, ''));
   deepStrictEqual(take.words.map(word => word.display), ['One', 'two,', 'three.']);
   deepStrictEqual(take.asr?.map(word => word.text), heard);
   deepStrictEqual({ ...take.cues }, { c: 0.3 });
-  // Moving the cue reuses the take and rechecks the cue from the stored ASR, with no request.
+  // Moving the cue reuses the take and rechecks the cue from the stored ASR, with no request, as a new generation.
   requests = 0;
-  await voiceChapters(work, storyboard('One two, {c} three.'), {}, quiet);
-  take = await readTake();
+  const first = liveTake();
+  await voiceChapters(work, storyboard(moved), {}, quiet);
   equal(requests, 0);
+  take = liveTake(moved).take;
+  notEqual(liveTake(moved).gen, first.gen);
   deepStrictEqual({ ...take.cues }, { c: 0.6 });
   equal(take.check?.ok, true);
-  equal(fishTextHash('One two, {c} three.', ''), take.source);
+  deepStrictEqual(await readFile(liveTake(moved).wav), await readFile(first.wav));
   equal(isSilent('[warm] {pause}'), true);
   // A take cached before the ambiguous-repeat flag (version quiet-gaps-2) misses the cache and is re-voiced.
-  const legacy = sha1([toFishText('One two, {c} three.', '').text, 'quiet-gaps-2']);
-  await writeFile(join(work, 'audio/c1.hash'), sha1([DEFAULT_MODEL, DEFAULT_VOICE, legacy]) + '\n');
-  await writeFile(join(work, 'audio/c1.json'), takeJson({ ...take, source: legacy }));
+  const legacy = sha1([toFishText(moved, '').text, 'quiet-gaps-2']);
+  await commit(audio, 'c1', 'take', liveTake(moved).wav, { ...take, source: legacy }, sha1([DEFAULT_MODEL, DEFAULT_VOICE, legacy]), quiet);
+  equal(state(moved).live, undefined);
   requests = 0;
-  await voiceChapters(work, storyboard('One two, {c} three.'), {}, quiet);
+  await voiceChapters(work, storyboard(moved), {}, quiet);
   equal(requests > 0, true, 'legacy take was reused');
-  take = await readTake();
-  equal(take.source, fishTextHash('One two, {c} three.', ''));
-  // A cached take that now fails its cue check, with a re-voice that fails too, leaves audio/ for audio/failed/.
-  await writeFile(join(work, 'audio/c1.json'), takeJson({ ...take, asr: take.asr!.slice(0, 2) }));
-  await plant('c1.previous.json');
+  take = liveTake(moved).take;
+  // A cached take that now fails its cue check, with a re-voice that fails too: render refuses the chapter, and the
+  // stale take's generation stays whole behind the newer failed pointer.
+  const stale = { ...take, asr: take.asr!.slice(0, 2) };
+  await commit(audio, 'c1', 'take', liveTake(moved).wav, stale, liveTake(moved).hash, quiet);
+  const staleGen = liveTake(moved).gen;
   heard = ['one', 'two'];
-  await rejects(voiceChapters(work, storyboard('One two, {c} three.'), {}, quiet), /Voice check failed after a retry: c1/);
-  deepStrictEqual((await readdir(join(work, 'audio'))).sort(), ['failed']);
-  deepStrictEqual((await readdir(join(work, 'audio/failed'))).sort(), ['c1.json', 'c1.previous.json', 'c1.previous.wav', 'c1.wav']);
-  await replaced('c1.previous.json');
-  // Same stale cached take, but the re-voice throws: the take still leaves audio/ and becomes the failed-voice marker.
+  await rejects(voiceChapters(work, storyboard(moved), {}, quiet), /Voice check failed after a retry: c1/);
+  equal(liveTake(moved).gen, staleGen);
+  equal(state(moved).failed !== undefined, true);
+  equal((await gens('failed')).length, 3);   // the first failure, the failed recheck, the failed re-voice
+  // Same stale take, but the re-voice throws: the failed recheck alone still makes render refuse.
   heard = ['one', 'two', 'three'];
-  await voiceChapters(work, storyboard('One two, {c} three.'), {}, quiet);
-  await writeFile(join(work, 'audio/c1.json'), takeJson({ ...(await readTake()), asr: heard.slice(0, 2).map((text, i) => ({ text, t: i * 0.3, end: i * 0.3 + 0.3 })) }));
+  await voiceChapters(work, storyboard(moved), {}, quiet);
+  equal(state(moved).failed, undefined);
+  await commit(audio, 'c1', 'take', liveTake(moved).wav, { ...liveTake(moved).take, asr: stale.asr }, liveTake(moved).hash, quiet);
   const fixtureFetch = globalThis.fetch;
   globalThis.fetch = (async () => new Response('', { status: 500 })) as unknown as typeof fetch;
-  await rejects(voiceChapters(work, storyboard('One two, {c} three.'), {}, quiet), /HTTP 500/);
+  await rejects(voiceChapters(work, storyboard(moved), {}, quiet), /HTTP 500/);
   globalThis.fetch = fixtureFetch;
-  // --no-check still never caches a take whose timestamps run past its audio.
+  equal((JSON.parse(await readFile(state(moved).failed!, 'utf8')) as Take).check?.ok, false);
+  // --no-check still never commits a take whose timestamps run past its audio.
+  const before = liveTake(moved).gen;
   globalThis.fetch = (async () => new Response(sse(chunk(0, 0, 0.8, 0.8, [{ text: 'One', start: 0, end: 0.4 }, { text: 'two.', start: 0.85, end: 1 }])))) as unknown as typeof fetch;
   await rejects(voiceChapters(work, storyboard('One two.'), { check: false }, quiet), /ended early/);
   globalThis.fetch = fixtureFetch;
-  deepStrictEqual((await readdir(join(work, 'audio'))).sort(), ['failed']);
-  deepStrictEqual((await readdir(join(work, 'audio/failed'))).sort(), ['c1.json', 'c1.wav']);
-  equal((JSON.parse(await readFile(join(work, 'audio/failed/c1.json'), 'utf8')) as Take).check?.ok, false);
+  equal(liveTake(moved).gen, before);
+
+  // A failure at any step before the pointer swap leaves the old take live and whole: same generation, same bytes, no
+  // partial generation left behind.
+  await voiceChapters(work, storyboard(narration), { force: true }, quiet);
+  const good = liveTake(), goodWav = await readFile(good.wav), goodGens = await gens();
+  for (const step of ['gen', 'wav', 'json', 'pointer']) {
+    fault = s => { if (s === step) throw new Error(`fault at ${s}`); };
+    await rejects(voiceChapters(work, storyboard(narration), { force: true }, quiet), new RegExp(`fault at ${step}`));
+    fault = () => {};
+    deepStrictEqual(liveTake(), good, step);
+    deepStrictEqual(await readFile(good.wav), goodWav, step);
+    deepStrictEqual(await gens(), goodGens, step);
+  }
+  // A cleanup failure on top of it is logged and never replaces the error; the orphan goes with old takes an hour
+  // later (below).
+  lines = [];
+  fault = s => { if (s === 'pointer' || s.startsWith('tidy remove partial')) throw new Error(`fault at ${s}`); };
+  await rejects(voiceChapters(work, storyboard(narration), { force: true }, quiet), /fault at pointer/);
+  fault = () => {};
+  equal(lines.some(line => line.startsWith('could not remove partial take')), true, lines.join('\n'));
+  deepStrictEqual(liveTake(), good);
+  equal((await gens()).length, goodGens.length + 1);
+  await voiceChapters(work, storyboard(narration), { force: true }, quiet);
+  equal((await gens()).length, goodGens.length + 2);
+
+  // Two forced writers on one chapter, then a cached recheck (cue moved) racing --force: the lock runs them one after
+  // the other, both succeed, and the pointer names one whole generation.
+  for (const cachedFirst of [false, true]) {
+    if (cachedFirst) await voiceChapters(work, storyboard(moved), {}, quiet);
+    lines = [];
+    await Promise.all([voiceChapters(work, storyboard(narration), { force: !cachedFirst }, quiet), voiceChapters(work, storyboard(moved), { force: true }, quiet)]);
+    equal(lines.some(line => line.startsWith('waiting for another tts run')), true, lines.join('\n'));
+    const now = liveTake();
+    equal([0.3, 0.6].includes(now.take.cues.c!), true);
+    equal((await readFile(now.wav)).length > 44, true);
+    equal(existsSync(join(audio, 'c1.lock')), false);
+  }
+
+  // A stitch that resolved the pointer keeps its generation for an hour after it stops being live: two commits in
+  // quick succession keep all three generations. A commit over an hour later removes every take but the live one and
+  // the one it replaced, the orphan above included.
+  const resolved = liveTake(moved), resolvedWav = await readFile(resolved.wav);
+  await voiceChapters(work, storyboard(moved), { force: true }, quiet);
+  const second = liveTake(moved).gen;
+  await voiceChapters(work, storyboard(moved), { force: true }, quiet);
+  const third = liveTake(moved).gen;
+  deepStrictEqual((await gens()).filter(gen => [resolved.gen, second, third].includes(gen)), [resolved.gen, second, third]);
+  deepStrictEqual(await readFile(resolved.wav), resolvedWav);
+  const realNow = Date.now;
+  Date.now = () => realNow() + KEEP_MS + 60_000;
+  await voiceChapters(work, storyboard(moved), { force: true }, quiet);
+  Date.now = realNow;
+  deepStrictEqual(await gens(), [third, liveTake(moved).gen]);
+  // An orphan named after the live take (a commit that stopped before its swap) never shortens the live take's hour:
+  // one replacement long after the orphan was named keeps the take it replaced, and stamps the orphan, so it goes an
+  // hour later rather than now.
+  const replaced = liveTake(moved), replacedWav = await readFile(replaced.wav);
+  fault = s => { if (s === 'pointer' || s.startsWith('tidy remove partial')) throw new Error(`fault at ${s}`); };
+  await rejects(voiceChapters(work, storyboard(moved), { force: true }, quiet), /fault at pointer/);
+  fault = () => {};
+  const orphan = (await gens()).at(-1)!;
+  equal(orphan > replaced.gen, true);
+  Date.now = () => realNow() + 3 * KEEP_MS;
+  await voiceChapters(work, storyboard(moved), { force: true }, quiet);
+  Date.now = realNow;
+  deepStrictEqual(await gens(), [replaced.gen, orphan, liveTake(moved).gen]);
+  deepStrictEqual(await readFile(replaced.wav), replacedWav);
+  // A retirement record that cannot be written keeps its take; the next commit writes it with that commit's time, so
+  // the take survives both commits even long after it was named.
+  const unrecorded = liveTake(moved), unrecordedWav = await readFile(unrecorded.wav);
+  lines = [];
+  fault = s => { if (s.startsWith('tidy record retirement')) throw new Error(`fault at ${s}`); };
+  Date.now = () => realNow() + 5 * KEEP_MS;
+  await voiceChapters(work, storyboard(moved), { force: true }, quiet);
+  fault = () => {};
+  equal(lines.some(line => line.startsWith('could not record retirement')), true, lines.join('\n'));
+  equal(existsSync(join(audio, 'c1', unrecorded.gen, 'retired')), false);
+  await voiceChapters(work, storyboard(moved), { force: true }, quiet);
+  Date.now = realNow;
+  deepStrictEqual(await readFile(unrecorded.wav), unrecordedWav);
+  equal((await gens()).includes(orphan), false);   // stamped at +3 hours, gone at +5
+
+  // A commit between readTake's two pointer reads (old take with a newer failure, then a passing commit swaps the take
+  // and removes the failure) yields the new take, never the old one as live.
+  const current = liveTake(moved), oldPointer = await readFile(join(audio, 'c1.take'), 'utf8');
+  await commit(audio, 'c1', 'failed', current.wav, current.take, current.hash, quiet);
+  const failedPointer = await readFile(join(audio, 'c1.failed'), 'utf8');
+  await commit(audio, 'c1', 'take', current.wav, current.take, current.hash, quiet);
+  const passed = liveTake(moved).gen, passedPointer = await readFile(join(audio, 'c1.take'), 'utf8');
+  await writeFile(join(audio, 'c1.take'), oldPointer);
+  await writeFile(join(audio, 'c1.failed'), failedPointer);
+  notEqual(state(moved).failed, undefined);
+  fault = s => { if (s === 'between pointers') { writeFileSync(join(audio, 'c1.take'), passedPointer); rmSync(join(audio, 'c1.failed')); } };
+  const between = state(moved);
+  fault = () => {};
+  equal(between.live?.gen, passed);
+  equal(between.failed, undefined);
+
+  // Repeated failed runs: every failed take gets its own generation, never overwritten; the newest 3 are kept.
+  heard = ['one', 'three'];
+  await rm(join(audio, 'c1', 'failed'), { recursive: true });
+  const seen: Record<string, string> = {};
+  for (let run = 0; run < 4; run++) {
+    await rejects(voiceChapters(work, storyboard(moved), { force: true }, quiet), /Voice check failed/);
+    for (const name of await gens('failed')) {
+      const json = await readFile(join(audio, 'c1', 'failed', name, 'take.json'), 'utf8');
+      if (name in seen) equal(json, seen[name], name); else seen[name] = json;
+    }
+    equal(state(moved).failed, join(audio, 'c1', 'failed', (await gens('failed')).at(-1)!, 'take.json'));
+  }
+  equal(Object.keys(seen).length, 4);
+  deepStrictEqual(await gens('failed'), Object.keys(seen).sort().slice(-3));
+  heard = ['one', 'two', 'three'];
+
+  // A symlink planted at audio/c1/failed is refused before a failed take is written through it.
+  const dirLink = process.platform === 'win32' ? 'junction' : 'dir', elsewhere = `${work}.elsewhere`;
+  await mkdir(elsewhere);
+  await rm(join(audio, 'c1', 'failed'), { recursive: true });
+  await symlink(elsewhere, join(audio, 'c1', 'failed'), dirLink);
+  heard = ['one', 'three'];
+  await rejects(voiceChapters(work, storyboard(moved), { force: true }, quiet), /c1.failed is not a folder/);
+  heard = ['one', 'two', 'three'];
+  deepStrictEqual(await readdir(elsewhere), []);
+  await rm(join(audio, 'c1', 'failed'), { recursive: true });
+  await rm(elsewhere, { recursive: true });
+  // A link named like a generation, in audio/c1/ or audio/c1/failed/, is never stamped, followed or removed by GC.
+  await mkdir(elsewhere);
+  await mkdir(join(audio, 'c1', 'failed'));
+  const planted = ['', 'failed'].map(sub => join(audio, 'c1', sub, '0000000000001-00000000'));
+  for (const link of planted) await symlink(elsewhere, link, dirLink);
+  lines = [];
+  heard = ['one', 'three'];
+  for (let run = 0; run < 4; run++) await rejects(voiceChapters(work, storyboard(moved), { force: true }, quiet), /Voice check failed/);
+  heard = ['one', 'two', 'three'];
+  Date.now = () => realNow() + 10 * KEEP_MS;
+  await voiceChapters(work, storyboard(moved), { force: true }, quiet);
+  Date.now = realNow;
+  deepStrictEqual(await readdir(elsewhere), []);
+  for (const link of planted) equal((await lstat(link)).isSymbolicLink(), true, link);
+  equal(lines.filter(line => line.startsWith('skipped ')).length >= 2, true, lines.join('\n'));
+  for (const link of planted) await rm(link, { recursive: true });
+  await rm(elsewhere, { recursive: true });
+
+  // A lock left by a dead process is reported once stale, never taken over.
+  await mkdir(join(audio, 'c1.lock'));
+  const old = new Date(Date.now() - 11 * 60_000);
+  await utimes(join(audio, 'c1.lock'), old, old);
+  await rejects(voiceChapters(work, storyboard(moved), {}, quiet), /held .*c1\.lock for over 10 minutes/);
+  await rm(join(audio, 'c1.lock'), { recursive: true });
+  // A lock path that is not a folder (a dangling symlink) is an error, not an endless wait.
+  await symlink(join(work, 'nowhere'), join(audio, 'c1.lock'), dirLink);
+  await rejects(voiceChapters(work, storyboard(moved), {}, quiet), /c1\.lock is not a folder/);
+  await rm(join(audio, 'c1.lock'), { recursive: true });
+
+  // A committed take in the flat layout (audio/c1.wav, .json, .hash) moves into a generation with no request; a flat
+  // take whose hash does not match is ignored and left alone.
+  for (const committed of [true, false]) {
+    const flatWork = join(work, `flat-${committed}`), flat = join(flatWork, 'audio', 'c1');
+    await mkdir(join(flatWork, 'audio'), { recursive: true });
+    await writeFile(`${flat}.wav`, resolvedWav);
+    await writeFile(`${flat}.json`, takeJson(liveTake(moved).take));
+    await writeFile(`${flat}.hash`, (committed ? liveTake(moved).hash : 'stale') + '\n');
+    requests = 0; lines = [];
+    await voiceChapters(flatWork, storyboard(moved), {}, quiet);
+    const flatLive = readTake(join(flatWork, 'audio'), 'c1', fishTextHash(moved, '')).live!;
+    if (committed) {
+      equal(requests, 0);
+      deepStrictEqual(lines, ['c1 (moved the take into audio/c1/)', 'c1 (cached)']);
+      deepStrictEqual((await readdir(join(flatWork, 'audio'))).sort(), ['c1', 'c1.take']);
+      deepStrictEqual(await readFile(flatLive.wav), resolvedWav);
+    } else {
+      equal(requests > 0, true);
+      equal(existsSync(`${flat}.hash`), true);
+    }
+  }
   await rm(work, { recursive: true });
   await rm(victim);
   console.log('tts.ts ok');

@@ -2,11 +2,17 @@
 
 SKILL.md uses plain words for three things your agent does with its own tools:
 
-- **`<skill>`**: the absolute directory that holds the loaded SKILL.md.
+- **`<skill>`**: the absolute directory that holds the loaded SKILL.md. Claude Code and Grok Build expand `${CLAUDE_SKILL_DIR}` to it in the skill text; other agents show the path in the skill listing (table below).
 - **A fresh-context subagent**: a child agent that starts with no memory of this conversation. The term audit needs one. Chapter work uses one per chapter.
 - **Send fixes back to the same subagent**: continue a chapter subagent so it keeps its chapter context.
 
-No agent runs commands from the skill directory, so always write the full path: `sh <skill>/scripts/kinesis`.
+No agent runs commands from the skill directory, so always write the full path: `sh <skill>/scripts/kinesis`. On native Windows, use `& bun --no-env-file --config=NUL '<skill>\scripts\kinesis.ts'` in PowerShell or `"<skill>\scripts\kinesis.cmd"` in cmd.
+
+Windows quoting:
+
+- PowerShell: put every argument in single quotes, for example `--only '01,02'`. Windows PowerShell 5.1 reads an unquoted `01,02` as `1,2`. It also drops double quotes and empty values from arguments, and joins a value that has a space and ends in `\` to the next argument: set such a title in `storyboard.json` after `init`, and end no path with `\`.
+- cmd: put double quotes around an argument with spaces or `& | < > ^`, and write a `"` inside it as `\"`. In a batch file, write `%` as `%%`. cmd cannot pass an argument that holds both `"` and one of `& | < > ^`; set such a title in `storyboard.json` after `init`.
+- The commands kinesis prints on Windows (recovery steps, `brief`) are PowerShell commands that run the current Bun by its full path.
 
 | Agent | `<skill>` comes from | Fresh-context subagent | Parallel | Send fixes back |
 |---|---|---|---|---|

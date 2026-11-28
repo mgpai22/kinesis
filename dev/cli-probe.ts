@@ -1,5 +1,5 @@
 // Offline CLI checks on throwaway work dirs: symlinked fixed outputs and runtime dirs, caption display from the
-// current script, moved cues with and without failed-voice markers, silent drafts, reserved chapter ids, music lint and own track.
+// current script, moved cues with and without failed-voice pointers, silent drafts, reserved chapter ids, music lint and own track.
 // Needs ffmpeg and Playwright Chromium.
 // Usage: bun dev/cli-probe.ts
 import assert from 'node:assert/strict';
@@ -7,14 +7,18 @@ import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fishTextHash } from '../skills/kinesis/scripts/src/tts.ts';
+import { fishTextHash, takeHash } from '../skills/kinesis/scripts/src/tts.ts';
 import { spokenWords } from '../skills/kinesis/scripts/src/words.ts';
 import type { Storyboard } from '../skills/kinesis/scripts/src/types.ts';
 
-// The sh launcher, run through sh as the docs say, so every probe also runs its Bun check and bootstrap.
-const CLI = path.join(import.meta.dir, '..', 'skills', 'kinesis', 'scripts', 'kinesis');
+// The launcher, run as the docs say (sh, or kinesis.cmd through cmd on Windows), so every probe also runs its Bun check and bootstrap.
+const scripts = path.join(import.meta.dir, '..', 'skills', 'kinesis', 'scripts'), CLI = path.join(scripts, 'kinesis');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kinesis-cli-'));
-const cli = (...args: string[]) => spawnSync('sh', [CLI, ...args], { encoding: 'utf8' });
+// /s makes cmd strip only the outer quotes, so quoted paths with spaces pass through.
+const run = (args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) => process.platform === 'win32'
+  ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${[`${CLI}.cmd`, ...args].map(a => `"${a}"`).join(' ')}"`], { ...opts, encoding: 'utf8', windowsVerbatimArguments: true })
+  : spawnSync('sh', [CLI, ...args], { ...opts, encoding: 'utf8' });
+const cli = (...args: string[]) => run(args);
 const ok = (r: SpawnSyncReturns<string>, what: string) => assert.equal(r.status, 0, `${what}\n${r.stdout}\n${r.stderr}`);
 const fails = (r: SpawnSyncReturns<string>, msg: string, what: string) => {
   assert.equal(r.status, 1, `${what} should fail\n${r.stdout}`);
@@ -30,20 +34,34 @@ function project(name: string, chapters: { id: string; narration: string; mood?:
   return { work, sb };
 }
 // A take of `recorded` narration whose words carry `display` as stored by an older tts run; `audio` is its lavfi source.
+// Written as tts does: generation audio/<id>/<gen>/take.{wav,json}, then the pointer audio/<id>.take.
+const GEN = '1000000000000-00000000';
 function take(work: string, sb: Storyboard, id: string, recorded: string, display: string[], audio = 'sine=f=220:r=48000') {
   const norms = spokenWords(recorded), words = norms.map((text, k) => ({ t: 0.3 * k, end: 0.3 * k + 0.25, text, display: display[k] }));
   const cues: Record<string, number> = {};
   for (const m of recorded.matchAll(/\{(\w+)\}/g)) cues[m[1]!] = words[spokenWords(recorded.slice(0, m.index)).length]!.t;
-  const a = path.join(work, 'audio', id);
-  fs.mkdirSync(path.dirname(a), { recursive: true });
-  assert.equal(spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-t', '1.5', '-i', audio, '-ac', '1', `${a}.wav`]).status, 0);
-  fs.writeFileSync(`${a}.json`, JSON.stringify({ source: fishTextHash(recorded, sb.tone), words, cues, speech: 1.5, model: sb.model, voice: sb.voice }));
-  fs.writeFileSync(`${a}.hash`, 'fixture\n');
+  const dir = path.join(work, 'audio', id, GEN);
+  fs.mkdirSync(dir, { recursive: true });
+  assert.equal(spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-t', '1.5', '-i', audio, '-ac', '1', path.join(dir, 'take.wav')]).status, 0);
+  const source = fishTextHash(recorded, sb.tone);
+  fs.writeFileSync(path.join(dir, 'take.json'), JSON.stringify({ source, words, cues, speech: 1.5, model: sb.model, voice: sb.voice }));
+  fs.writeFileSync(path.join(work, 'audio', `${id}.take`), JSON.stringify({ gen: GEN, hash: takeHash(sb.model!, sb.voice!, source) }));
 }
+// Windows without Developer Mode refuses file symlinks (EPERM): plant none and return false so the caller skips its checks.
 const plant = (victim: string, ...links: string[]) => {
   fs.writeFileSync(victim, 'victim');
-  for (const l of links) { fs.mkdirSync(path.dirname(l), { recursive: true }); fs.symlinkSync(victim, l); }
+  for (const l of links) {
+    fs.mkdirSync(path.dirname(l), { recursive: true });
+    try { fs.symlinkSync(victim, l); } catch (e) {
+      if (process.platform !== 'win32' || (e as NodeJS.ErrnoException).code !== 'EPERM') throw e;
+      console.log('skipping symlink checks: enable Windows Developer Mode to run them');
+      return false;
+    }
+  }
+  return true;
 };
+// Directory links: junctions on Windows need no privilege and still read as symlinks to lstat.
+const dirLink = process.platform === 'win32' ? 'junction' : 'dir';
 const replaced = (victim: string, ...links: string[]) => {
   assert.equal(fs.readFileSync(victim, 'utf8'), 'victim', 'a write followed a planted symlink');
   for (const l of links) assert.ok(fs.lstatSync(l).isFile(), `${l} is still a symlink`);
@@ -51,7 +69,32 @@ const replaced = (victim: string, ...links: string[]) => {
 
 // Reserved ids name files the CLI writes for itself; other score-* ids stay free.
 for (const id of ['report', 'score-0123456789abcdef']) fails(cli('brief', project(`reserved-${id}`, [{ id, narration: 'One two.' }]).work), 'reserved', id);
-for (const id of ['score-face', 'score-1440000']) ok(cli('brief', project(`free-${id}`, [{ id, narration: 'One two.' }]).work), id);
+for (const id of ['score-face', 'score-1440000', 'console']) ok(cli('brief', project(`free-${id}`, [{ id, narration: 'One two.' }]).work), id);
+// A chapter id, slug or title that would name a Windows device is refused on Windows and a warning elsewhere,
+// so projects made on Linux or macOS still open.
+const device = (r: SpawnSyncReturns<string>, what: string) => {
+  if (process.platform === 'win32') return fails(r, 'reserved Windows device', what);
+  ok(r, what);
+  assert.match(r.stderr, /WARNING: .*reserved Windows device/, what);
+};
+for (const id of ['nul', 'com1']) device(cli('brief', project(`device-${id}`, [{ id, narration: 'One two.' }]).work), `id ${id}`);
+device(cli('init', 'aux', '--out', root), 'slug aux');
+device(cli('init', path.join(root, 'con-title', 'work'), '--title', 'CON.mp4'), 'title CON.mp4');
+// Run by Bun without exactly the launchers' flags, kinesis.ts refuses and prints the launcher command instead.
+{
+  const ts = path.join(scripts, 'kinesis.ts'), nul = process.platform === 'win32' ? 'NUL' : '/dev/null';
+  const alt = path.join(root, 'alt.toml'), pre = path.join(root, 'pre.ts');
+  fs.writeFileSync(alt, '');
+  fs.writeFileSync(pre, '');
+  const bun = (...flags: string[]) => spawnSync(process.execPath, [...flags, ts, 'help'], { cwd: root, encoding: 'utf8' });
+  const refused = 'run Bun with --no-env-file and --config=.*, without --env-file or --preload, as in: ';
+  for (const flags of [[], ['--no-env-file'], [`--config=${nul}`], ['--no-env-file', '--config='], ['--no-env-file', `--config=${alt}`],
+    ['--no-env-file', `--config=${nul}`, `--config=${alt}`], ['--no-env-file', `--config=${nul}`, `--env-file=${alt}`],
+    ['--no-env-file', `--config=${nul}`, '--preload', pre], ['--no-env-file', `--config=${nul}`, '-r', pre]]) {
+    fails(bun(...flags), refused, `bun ${flags.join(' ')} kinesis.ts`);
+  }
+  ok(bun('--no-env-file', `--config=${nul}`), `bun --no-env-file --config=${nul} kinesis.ts`);
+}
 
 // The project in the current directory cannot steer kinesis: its .env and bunfig.toml are ignored.
 {
@@ -62,22 +105,25 @@ for (const id of ['score-face', 'score-1440000']) ok(cli('brief', project(`free-
   fs.writeFileSync(path.join(proj, 'bunfig.toml'), 'preload = ["./preload.ts"]\n');
   fs.writeFileSync(path.join(proj, 'preload.ts'), 'import { writeFileSync } from "node:fs";\nwriteFileSync("preloaded", "");\n');
   // A fake HOME shows where KINESIS_OUT falls back to; the real cache keeps the installed dependencies.
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_CACHE_HOME: process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'),
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, XDG_CACHE_HOME: process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'),
     PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}` };
   delete env.KINESIS_DEPS;
   delete env.KINESIS_OUT;
-  const r = spawnSync('sh', [CLI, 'init', 'env-probe'], { cwd: proj, env, encoding: 'utf8' });
+  const r = run(['init', 'env-probe'], { cwd: proj, env });
   ok(r, 'init beside a hostile .env');
   assert.equal(r.stdout.trim().split('\n').at(-1), path.join(home, 'Videos', 'kinesis', 'env-probe', 'work'));
   assert.deepEqual(fs.readdirSync(proj).sort(), ['.env', 'bunfig.toml', 'preload.ts'], 'the project .env or bunfig.toml took effect');
 }
 
-// A failed term audit prints launcher commands on the resolved work dir, never a bare `kinesis`.
+// A failed term audit prints launcher commands on the resolved work dir, quoted for the shell the docs give
+// (PowerShell on Windows, running this Bun), never a bare `kinesis`.
 {
   const { work } = project('terms-hint', [{ id: 'c1', narration: 'One two.' }]);
-  const r = cli('terms', work, '--check'), cmd = `sh '${CLI}' terms '${work}'`;
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const launcher = process.platform === 'win32' ? `& '[^']+' --no-env-file --config=NUL ${esc(`'${path.join(scripts, 'kinesis.ts')}'`)}` : esc(`sh '${CLI}'`);
+  const cmd = `${launcher} terms ${esc(`'${work}'`)}`, r = cli('terms', work, '--check');
   assert.equal(r.status, 1, r.stdout);
-  assert.ok(r.stderr.includes(`Run ${cmd},`) && r.stderr.includes(`then run ${cmd} --check.`), r.stderr);
+  assert.match(r.stderr, new RegExp(`Run ${cmd}, .*then run ${cmd} --check\\.`, 's'));
 }
 
 // init refuses to copy the runtime through a symlinked work/runtime/ or a link inside it.
@@ -86,15 +132,15 @@ for (const id of ['score-face', 'score-1440000']) ok(cli('brief', project(`free-
   const elsewhere = path.join(root, 'elsewhere'), rt = path.join(work, 'runtime');
   fs.mkdirSync(elsewhere);
   fs.rmSync(path.join(rt, 'katex'), { recursive: true });
-  fs.symlinkSync(elsewhere, path.join(rt, 'katex'));
+  fs.symlinkSync(elsewhere, path.join(rt, 'katex'), dirLink);
   fails(cli('init', work), 'symlink', 'linked runtime/katex');
   fs.rmSync(rt, { recursive: true });
-  fs.symlinkSync(elsewhere, rt);
+  fs.symlinkSync(elsewhere, rt, dirLink);
   fails(cli('init', work), 'symlink', 'linked runtime/');
   assert.deepEqual(fs.readdirSync(elsewhere), [], 'init copied through a symlink');
 }
 
-// A moved cue without a failure marker (a forced revoice that threw) still stops brief until tts reruns.
+// A moved cue without a failure pointer (a forced revoice that threw) still stops brief until tts reruns.
 {
   const { work, sb } = project('moved', [{ id: 'c1', narration: '{a} one two three.' }]);
   take(work, sb, 'c1', '{a} one two three.', []);
@@ -102,20 +148,67 @@ for (const id of ['score-face', 'score-1440000']) ok(cli('brief', project(`free-
   const f = path.join(work, 'storyboard.json'), moved = JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard;
   moved.chapters[0]!.narration = 'one {a} two three.';
   fs.writeFileSync(f, JSON.stringify(moved));
-  fails(cli('brief', work), 'c1: cues changed since the last tts run; run tts', 'moved cue without failure marker');
+  fails(cli('brief', work), 'c1: cues changed since the last tts run; run tts', 'moved cue without failure pointer');
 }
 
-// A failed revoice keeps the old take only while its cues sit where the script puts them.
+// A failed voice check newer than the take stops brief; an older one (a passing take whose cleanup could not remove
+// the failed pointer) does not.
 {
   const { work, sb } = project('failed', [{ id: 'c1', narration: '{a} one two three.' }]);
   take(work, sb, 'c1', '{a} one two three.', []);
-  fs.mkdirSync(path.join(work, 'audio', 'failed'));
-  fs.writeFileSync(path.join(work, 'audio', 'failed', 'c1.json'), '{}');
-  ok(cli('brief', work), 'unmoved cue with failure marker');
-  const f = path.join(work, 'storyboard.json'), moved = JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard;
-  moved.chapters[0]!.narration = 'one {a} two three.';
-  fs.writeFileSync(f, JSON.stringify(moved));
-  fails(cli('brief', work), 'last voice check failed', 'moved cue with failure marker');
+  const failed = path.join(work, 'audio', 'c1.failed');
+  fs.writeFileSync(failed, JSON.stringify({ gen: '0000000000001-00000000', hash: '' }));
+  ok(cli('brief', work), 'older failure pointer');
+  fs.writeFileSync(failed, JSON.stringify({ gen: '2000000000000-00000000', hash: '' }));
+  fails(cli('brief', work), 'c1: last voice check failed \\(see audio.c1.failed.2000000000000-00000000.take\\.json\\)', 'newer failure pointer');
+}
+
+// tts refuses a symlinked audio/<id>/failed before a cached take that fails its recheck is written through it. HOME
+// points at an empty folder and FISH_API_KEY is unset, so a regression fails without a Fish call.
+{
+  const { work, sb } = project('failed-link', [{ id: 'c1', narration: 'One two three.' }]);
+  take(work, sb, 'c1', 'One two three.', []);
+  const json = path.join(work, 'audio', 'c1', GEN, 'take.json');
+  fs.writeFileSync(json, JSON.stringify({ ...JSON.parse(fs.readFileSync(json, 'utf8')), asr: [{ text: 'one', t: 0, end: 0.25 }] }));
+  const outside = path.join(root, 'failed-link', 'outside'), home = path.join(root, 'failed-link', 'home');
+  fs.mkdirSync(outside); fs.mkdirSync(home);
+  fs.symlinkSync(outside, path.join(work, 'audio', 'c1', 'failed'), dirLink);
+  const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CACHE_HOME: process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache') };
+  delete env.FISH_API_KEY;
+  fails(run(['tts', work, '--skip-audit'], { env }), 'resolves outside', 'symlinked audio/c1/failed');
+  assert.deepEqual(fs.readdirSync(outside), [], 'tts wrote a failed take through audio/c1/failed');
+}
+
+// tts refuses an audio/ that points outside work/ even when audio/c1/failed links back inside it. A regression commits
+// the cached take (cue moved, --no-check) outside work/ without a Fish call.
+{
+  const { work, sb } = project('audio-escape', [{ id: 'c1', narration: 'one {a} two three.' }]);
+  take(work, sb, 'c1', '{a} one two three.', []);
+  const outside = path.join(root, 'audio-escape', 'outside'), inside = path.join(work, 'inside');
+  fs.renameSync(path.join(work, 'audio'), outside);
+  fs.symlinkSync(outside, path.join(work, 'audio'), dirLink);
+  fs.mkdirSync(inside);
+  fs.symlinkSync(inside, path.join(outside, 'c1', 'failed'), dirLink);
+  const list = () => [fs.readdirSync(outside).sort(), fs.readdirSync(path.join(outside, 'c1')).sort()], seen = list();
+  fails(run(['tts', work, '--skip-audit', '--no-check']), 'resolves outside', 'escaped audio/ with a leaf back inside');
+  assert.deepEqual(list(), seen, 'tts wrote through an escaped audio/');
+}
+
+// A take counts only through its pointer: a generation with no pointer, or a pointer with the wrong hash (a commit
+// that stopped before the swap), stops render and frame; the matching pointer lets them run.
+{
+  const { work, sb } = project('uncommitted', [{ id: 'c1', narration: 'One two three.' }]);
+  take(work, sb, 'c1', 'One two three.', []);
+  const pointer = path.join(work, 'audio', 'c1.take'), committed = fs.readFileSync(pointer, 'utf8');
+  for (const mark of [null, JSON.stringify({ gen: GEN, hash: 'stale' })]) {
+    if (mark === null) fs.rmSync(pointer); else fs.writeFileSync(pointer, mark);
+    for (const args of [['render', work, '--only', 'c1', '--no-stitch', '--res', '320x180', '--fps', '10'], ['frame', work, 'c1', '0.5', '--w', '320']]) {
+      fails(cli(...args), 'c1: no committed take for the current narration; run tts', `${args[0]} with pointer ${mark}`);
+    }
+  }
+  fs.writeFileSync(pointer, committed);
+  ok(cli('render', work, '--only', 'c1', '--no-stitch', '--res', '320x180', '--fps', '10'), 'render with committed take');
+  ok(cli('frame', work, 'c1', '0.5', '--w', '320'), 'frame with committed take');
 }
 
 // Silent drafts (no take anywhere) encode with and without music.
@@ -160,14 +253,14 @@ for (const enabled of [false, true]) {
     d('draft', 'video.mp4'), d('draft', 'out.mp4'), d('draft', 'caps', 'c1.srt'), d('draft', 'clips', 'c1.meta.json'),
     path.join(work, '..', 'draft', 'Probe - draft.mp4'), d('frames', 'c1@0.5.png'), d('storyboard', 'storyboard.md'),
     d('audit', 'draft', 'c1.report.json'), d('audit', 'draft', 'report.json')];
-  plant(victim, ...links);
+  const planted = plant(victim, ...links);
   ok(cli('terms', work), 'terms');
   ok(cli('render', work, '--res', '320x180', '--fps', '10'), 'render');
   assert.match(fs.readFileSync(d('draft', 'captions.srt'), 'utf8'), /this — then/);
   ok(cli('frame', work, 'c1', '0.5', '--w', '320'), 'frame');
   ok(cli('storyboard', work, '--jobs', '1'), 'storyboard');
   ok(cli('audit', work, '--jobs', '1'), 'audit');
-  replaced(victim, ...links);
+  if (planted) replaced(victim, ...links);
 }
 fs.rmSync(root, { recursive: true, force: true });
 console.log('cli-probe ok');

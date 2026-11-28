@@ -108,15 +108,23 @@ mkdir -p ~/.agents/skills ~/.claude/skills
 ln -s ~/src/kinesis/skills/kinesis ~/.agents/skills/kinesis
 ln -s ~/src/kinesis/skills/kinesis ~/.claude/skills/kinesis
 ```
+
+Windows (PowerShell). A junction needs no administrator rights or Developer Mode:
+
+```powershell
+git clone https://github.com/mgpai22/kinesis.git "$HOME\src\kinesis"
+New-Item -ItemType Directory -Force "$HOME\.agents\skills" | Out-Null
+New-Item -ItemType Junction "$HOME\.agents\skills\kinesis" -Target "$HOME\src\kinesis\skills\kinesis"
+```
 </details>
 
 ## Requirements
 
 | Needs | For |
 |---|---|
-| Linux or macOS | rendering and audio tools |
-| [Bun](https://bun.sh) 1.4.4 or later | the CLI |
-| `ffmpeg` and `ffprobe` on `PATH`, built with libass | encoding, mixing, burned-in captions |
+| Linux, macOS, WSL, or Windows 10/11 | rendering and audio tools |
+| [Bun](https://bun.sh) 1.4.4 or later. Windows: `powershell -c "irm bun.sh/install.ps1\|iex"` | the CLI |
+| `ffmpeg` and `ffprobe` on `PATH`, built with libass. Windows: `winget install Gyan.FFmpeg` or `choco install ffmpeg` | encoding, mixing, burned-in captions |
 | Chromium headless shell (`doctor --install` downloads it) | rendering scenes |
 | A [Fish Audio](https://fish.audio/app/developers) API key with API balance | narration and voice checks. App credits do not pay for the API. |
 | Network on first run | package install, Chromium download, Fish Audio |
@@ -125,11 +133,23 @@ ln -s ~/src/kinesis/skills/kinesis ~/.claude/skills/kinesis
 
 Store the Fish key once. Do not print it.
 
+Linux, macOS, or WSL:
+
 ```sh
 mkdir -p ~/.config/kinesis
 printf 'FISH_API_KEY=%s\n' "$FISH_API_KEY" > ~/.config/kinesis/env
 chmod 600 ~/.config/kinesis/env
 ```
+
+Windows (PowerShell):
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.config\kinesis" | Out-Null
+Set-Content -NoNewline -Encoding ascii "$HOME\.config\kinesis\env" "FISH_API_KEY=$env:FISH_API_KEY"
+icacls "$HOME\.config\kinesis\env" /inheritance:r /grant:r "$($env:USERNAME):F"
+```
+
+Keep `-Encoding ascii`: PowerShell 5 can otherwise write a byte-order mark. The `icacls` line is optional; it limits the file to your account.
 
 Then check the setup. `<skill>` is the installed skill folder, for example `~/.agents/skills/kinesis`.
 
@@ -138,7 +158,17 @@ sh <skill>/scripts/kinesis doctor            # one ok/FAIL line per check, with 
 sh <skill>/scripts/kinesis doctor --install  # also downloads the Chromium headless shell
 ```
 
-Run the launcher through `sh`: some installers (`gh skill`, Codex `$skill-installer`) copy it without its execute bit. The first command installs the CLI's packages into `~/.cache/kinesis/deps` (or `$XDG_CACHE_HOME/kinesis/deps`, or `$KINESIS_DEPS`), so the skill folder can stay read-only.
+On native Windows, run `kinesis.ts` with Bun in PowerShell and `kinesis.cmd` in cmd (Git Bash and WSL use `sh` as above):
+
+```powershell
+& bun --no-env-file --config=NUL '<skill>\scripts\kinesis.ts' doctor   # PowerShell: put every argument in single quotes
+```
+
+```bat
+"<skill>\scripts\kinesis.cmd" doctor
+```
+
+Run the launcher through `sh`: some installers (`gh skill`, Codex `$skill-installer`) copy it without its execute bit. The first command installs the CLI's packages into `~/.cache/kinesis/deps` (or `$XDG_CACHE_HOME/kinesis/deps`, or `$KINESIS_DEPS`; `%LOCALAPPDATA%\kinesis\deps` on Windows), so the skill folder can stay read-only.
 
 ## Usage
 
@@ -148,7 +178,7 @@ Ask your agent:
 Make an explainer video of how KV caching works.
 ```
 
-Or type `/kinesis how KV caching works` where your agent supports slash commands (`/kinesis:kinesis` for the Claude Code plugin). Ask for `--plain` for diagrams of systems or agents. Output goes to `~/Videos/kinesis/<slug>/<Title>.mp4` (or `--out DIR`, or `$KINESIS_OUT`).
+Or type `/kinesis how KV caching works` where your agent supports slash commands (`/kinesis:kinesis` for the Claude Code plugin). Ask for `--plain` for diagrams of systems or agents. Output goes to `~/Videos/kinesis/<slug>/<Title>.mp4` (`%USERPROFILE%\Videos\kinesis\…` on Windows), or `--out DIR`, or `$KINESIS_OUT` (`$env:KINESIS_OUT` in PowerShell).
 
 ## How it works
 
@@ -157,13 +187,27 @@ init → storyboard.json → terms (term audit gate) → scaffold → scenes →
 ```
 
 - **Term audit:** a fresh subagent lists every new term. `tts` refuses to run under 150 spoken words per term or with more than 3 proper nouns.
-- **Voice:** Fish `s2.1-pro`, voice `1892a009ee39412b9eb6f6c9fc3b735a`. `{cue}` marks the word an animation starts on. Each take is transcribed and voiced again once if it differs from the script.
+- **Voice:** Fish `s2.1-pro`, voice `1892a009ee39412b9eb6f6c9fc3b735a`. `{cue}` marks the word an animation starts on. Each take is transcribed and voiced again once if it differs from the script. Each take is written once to its own folder under `audio/`, and a small pointer file names the take in use, so a render never mixes two takes.
 - **Audit:** flags static stretches, jumps, missed cues, caption overlap, and scene errors.
 - **Chapters:** with more than four chapters, the agent gives each chapter to its own subagent. [harnesses.md](skills/kinesis/references/harnesses.md) maps this to each agent.
 
 ![Motion audit](docs/images/audit.jpg)
 
 Details: [SKILL.md](skills/kinesis/SKILL.md) (workflow, markup, commands), [teaching.md](skills/kinesis/references/teaching.md), [scenes.md](skills/kinesis/references/scenes.md), [3blue.md](skills/kinesis/references/3blue.md).
+
+## Windows notes
+
+- Bun must be 1.4.4 or later (`bun upgrade`). Older Bun cannot talk to Chromium on Windows, so `kinesis.cmd` and `kinesis.ts` refuse to start with it.
+- PowerShell runs Bun itself, not a script, so the PowerShell execution policy does not apply. It needs `bun` on `PATH`, where the Bun installer puts it.
+- `--no-env-file --config=NUL` is the Windows form of the `sh` launcher's flags: a `.env` or `bunfig.toml` in the current folder cannot change kinesis. `kinesis.cmd` adds them. `kinesis.ts` refuses to start without exactly these flags (one `--config`, the null device; no `--env-file` or preload) and prints the command to use. That check catches a mistyped command only: Bun runs a preload before kinesis starts, so the documented commands are the protection.
+- Put each argument in single quotes in PowerShell. Windows PowerShell 5.1 reads an unquoted `01,02` as the numbers `1,2`.
+- Windows PowerShell 5.1 drops double quotes and empty values from arguments, and joins a value that has a space and ends in `\` to the next argument. Set such a title in `storyboard.json` after `init`, and end no path with `\`. PowerShell 7.3 and later passes them unchanged.
+- `kinesis.cmd` passes its arguments to Bun as cmd gave them. Quote for cmd: double quotes around spaces and `& | < > ^`, `\"` for a quote inside an argument, `%%` for `%` in a batch file. cmd cannot pass an argument that holds both `"` and one of `& | < > ^`; set such a title in `storyboard.json` after `init`.
+- `brief` and the commands kinesis prints are PowerShell commands with the full path of the Bun that ran them: `& '<bun.exe>' --no-env-file --config=NUL '<skill>\scripts\kinesis.ts' …`, with every path in single quotes.
+- Chapter ids, slugs and titles that would name a Windows device (`CON`, `PRN`, `AUX`, `NUL`, `COM0`-`COM9`, `LPT0`-`LPT9`, with any extension) are refused on Windows. On Linux and macOS kinesis warns, since the output may be copied to Windows.
+- Publishing replaces the `.mp4` by rename. Close the video in any player before you rerun `final` or `render`; a locked file fails after short retries.
+- The symlink safety tests need Windows Developer Mode. Without it they are skipped.
+- Captions use Segoe UI Semibold, which ships with Windows.
 
 ## Music
 
@@ -207,7 +251,7 @@ The CLI installs a fresh package set in its cache by itself when `package.json` 
 ```text
 skills/kinesis/            the skill; the only folder installers copy
   SKILL.md, references/
-  scripts/kinesis          launcher; scripts/kinesis.ts is the CLI
+  scripts/kinesis          launcher (kinesis.cmd on Windows); scripts/kinesis.ts is the CLI
 dev/                       probes and checks, not shipped
 docs/                      README images and demo, not shipped
 .claude-plugin/            plugin and marketplace manifests

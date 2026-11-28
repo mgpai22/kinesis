@@ -15,8 +15,9 @@
 - No symlinks under `skills/`. Codex drops them when it copies a plugin.
 - SKILL.md frontmatter holds only `name`, `description`, `license`, `compatibility` and `metadata`.
 - Keep SKILL.md and `references/` harness-neutral. Do not name one agent's tools there; put per-agent detail in `references/harnesses.md`.
-- Write every command as `sh <skill>/scripts/kinesis …`. Never a fixed path to a clone, never without `sh` (`gh skill` and Codex copies lose the execute bit).
-- The CLI never writes into the skill folder: `bootstrap.ts` installs packages into `$KINESIS_DEPS`, else `$XDG_CACHE_HOME/kinesis/deps`, else `~/.cache/kinesis/deps`. A local `bun install` in `skills/kinesis/scripts` is only for typechecking.
+- Write every command as `sh <skill>/scripts/kinesis …`. Never a fixed path to a clone, never without `sh` (`gh skill` and Codex copies lose the execute bit). Native Windows uses `& bun --no-env-file --config=NUL '<skill>\scripts\kinesis.ts' …` in PowerShell and `"<skill>\scripts\kinesis.cmd" …` in cmd (backslashes). Keep the flags in step across the `sh` launcher, `kinesis.cmd` and the check at the top of `kinesis.ts`, and keep `kinesis.cmd` stored with CRLF in git (`-text`).
+- The CLI never writes into the skill folder: `bootstrap.ts` installs packages into `$KINESIS_DEPS`, else `$XDG_CACHE_HOME/kinesis/deps`, else `~/.cache/kinesis/deps` (`%LOCALAPPDATA%\kinesis\deps` on Windows). A local `bun install` in `skills/kinesis/scripts` is only for typechecking.
+- Takes (`src/tts.ts`): write a new generation folder `audio/<id>/<gen>/`, then rename one pointer file (`audio/<id>.take` or `audio/<id>.failed`) over the old one. Never change a file of a generation or replace several files in place. Cleanup errors are logged, never thrown.
 - License: MIT (`LICENSE`, SKILL.md `license`, `.claude-plugin/plugin.json` and `.antigravity-plugin/plugin.json` `license`).
 
 ## Before you commit

@@ -12,15 +12,16 @@ license: MIT
 compatibility: >
   Needs Bun 1.4.4 or later, ffmpeg and ffprobe on PATH built with libass, a
   Fish Audio API key with API balance, and network access (first-run package
-  and Chromium install, Fish Audio). Linux or macOS.
+  and Chromium install, Fish Audio). Linux, macOS, WSL, or Windows 10/11.
 metadata:
   version: "0.2.0"
 ---
 
 # kinesis
 
-Bind `<skill>` to the absolute directory that holds this SKILL.md. Claude Code and Grok Build expand `${CLAUDE_SKILL_DIR}` to it; other agents show the path in the skill listing.
+Bind `<skill>` to the absolute directory that holds this SKILL.md; [harnesses.md](references/harnesses.md) says where your agent shows it.
 Every command below is `sh <skill>/scripts/kinesis <command> <slug> [options]`. Always run it through `sh`: some installers drop the execute bit. Commands run from any directory.
+On native Windows, run `& bun --no-env-file --config=NUL '<skill>\scripts\kinesis.ts' doctor` in PowerShell, with every argument in single quotes, or `"<skill>\scripts\kinesis.cmd" doctor` in cmd. Git Bash and WSL use `sh`. On Windows, kinesis prints its own commands for PowerShell. Windows PowerShell 5.1 drops double quotes inside arguments, and cmd cannot pass `"` beside `& | < > ^`: set such a title in `storyboard.json` after `init`.
 
 First run: `sh <skill>/scripts/kinesis doctor`. If any line says `FAIL`, stop and show the user the fix lines it prints. `doctor --install` installs the Chromium headless shell.
 
@@ -32,6 +33,7 @@ Use `--plain` at `init` for diagrams of systems or agents.
 ## Workflow
 
 CAUTION: `final` replaces published outputs and deletes `work/` and `draft/` unless `--keep` is set. Confirm before it runs.
+On Windows, ask the user to close the video in any player before `final` or `render`; a locked `.mp4` fails after short retries.
 
 1. **Understand.** Choose the learner's question, the concrete example, and the ideas needed to answer it. Verify uncertain claims.
 2. **Storyboard.** Run `init <slug> --title "Title"`, then edit `work/storyboard.json`. Use strict JSON, one idea per chapter.
@@ -70,7 +72,7 @@ The scene path is relative to `work/` and must stay inside `work/scenes/`, symli
 ```
 
 - Fish defaults: voice `1892a009ee39412b9eb6f6c9fc3b735a`, model `s2.1-pro`. Override with `tts --voice ID --model M`, or storyboard `voice` and `model`.
-- Set `FISH_API_KEY` in the environment or `~/.config/kinesis/env` as `FISH_API_KEY=…`. Never print the key. The account needs API balance.
+- Set `FISH_API_KEY` in the environment or `~/.config/kinesis/env` (`%USERPROFILE%\.config\kinesis\env` on Windows) as `FISH_API_KEY=…`. Never print the key. The account needs API balance.
 - The default tone is `[warm, curious]`. Set storyboard `tone` to another direction tag or `""` for none.
 - `{cue}` names a visual cue at the next spoken word. A trailing cue uses the last word's end.
 - Put a cue at the **start** of the sentence it shows, never after it. A cue at the end of a sentence makes the picture change after the voice has moved on, and the audit flags the gap as `static`.
@@ -78,8 +80,11 @@ The scene path is relative to `work/` and must stay inside `work/scenes/`, symli
 - `{pause}` inserts a short break; `{pause:long}` inserts a long break. `{pause:N}` accepts milliseconds for compatibility.
 - `[tags]` pass through as Fish delivery directions. Tags and cue markup are not spoken words.
 - Spell out every digit and mathematical symbol in narration: “two”, “x squared”, “the sum”. Lint blocks digits and unsupported symbols.
-- Voice checks use Fish ASR to compare the take with the script and check cue words. More than five percent word error rate or a missing cue word fails the check. A failed take gets one retry. Inspect `audio/<id>.json` for word error rate, missing cues, and cue drift. `--no-check` disables this check; do not use it to hide a bad take.
-- A take that fails twice is not cached. It goes to `audio/failed/<id>.wav` and `audio/failed/<id>.json`, and `tts` exits non-zero. If a cached take also fails its recheck, it moves to `audio/failed/<id>.previous.*`, so `render` stops until `tts` passes.
+- Voice checks use Fish ASR to compare the take with the script and check cue words. More than five percent word error rate or a missing cue word fails the check. A failed take gets one retry. Inspect the take's `take.json` for word error rate, missing cues, and cue drift. `--no-check` disables this check; do not use it to hide a bad take.
+- Each take is written once to its own folder, `audio/<id>/<gen>/` (`take.wav` and `take.json`), and never changed. The small file `audio/<id>.take` names the folder in use. `tts` changes only that file, so `render` never reads half of a take. On each commit, `tts` writes the current time to `retired` in every take folder not in use that has none, and deletes a take only an hour after its `retired` time, so a running `stitch` keeps its files for at least an hour.
+- A take that fails twice is not used. It goes to `audio/<id>/failed/<gen>/`, `audio/<id>.failed` names it, and `tts` exits non-zero. A cached take that fails its recheck goes there too. `render` stops until a take passes. `tts` keeps the newest three failed takes.
+- `tts` voices one chapter in one run at a time and holds the folder `audio/<id>.lock` while it does. If a lock is older than 10 minutes, `tts` stops; remove the lock if no other `tts` runs.
+- Takes from older versions (`audio/<id>.wav`, `.json`, and `.hash`) move to this layout on the next `tts` run, without new voicing.
 - Fish fills pauses with breath bursts that sound like panting and are as loud as speech. `tts` silences the gaps between timed words. Word times can be 0.3 s off, so a breath within 0.3 s of a word stays.
 - Captions keep the narration's punctuation.
 - Unchanged takes are cached. `--force` revoices all chapters. After script edits, repeat the term audit before `tts`.
@@ -116,7 +121,7 @@ Give each chapter subagent:
 Send fixes back to the same subagent, so it keeps its chapter context. If your agent cannot message a finished subagent, start a new one with the brief and the fix.
 The main agent applies narration changes, repeats the term gate, and reruns `tts`.
 After chapter subagents finish, run the full render, audit, and storyboard.
-Use `--jobs N`, `--seg S`, or `KINESIS_JOBS` to limit compute workers.
+Use `--jobs N`, `--seg S`, or the `KINESIS_JOBS` environment variable to limit compute workers.
 
 ## Scene rules
 
@@ -144,8 +149,8 @@ Use local assets only. `init` copies KaTeX and its fonts into `work/runtime/kate
 | `final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]` | Voice, render, audit, and publish 1080p |
 
 Every command accepts `--out DIR` or a work directory in place of the slug.
-The output root is `--out DIR`, then `$KINESIS_OUT`, then `~/Videos/kinesis`.
-The first command installs the CLI's packages into `<skill>/scripts/node_modules` and needs the network.
+The output root is `--out DIR`, then `$KINESIS_OUT` (`$env:KINESIS_OUT` in PowerShell), then `~/Videos/kinesis` (`%USERPROFILE%\Videos\kinesis` on Windows).
+The first command installs the CLI's packages into a cache (`~/.cache/kinesis/deps`, or `%LOCALAPPDATA%\kinesis\deps` on Windows) and needs the network.
 
 ```text
 <root>/<slug>/

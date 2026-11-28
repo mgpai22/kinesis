@@ -1,3 +1,4 @@
 * text=auto eol=lf
-*.ps1 text eol=crlf
+# The cmd launcher keeps CRLF in the git blob itself (gh skill writes blob bytes, and cmd misreads labels after bare LF).
+*.cmd -text
 *.png binary

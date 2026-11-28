@@ -51,3 +51,49 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: read-only 0644 copy, concurrent first runs, doctor
         run: CHROMIUM=1 sh dev/install-smoke.sh
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.x
+      - name: ffmpeg
+        run: choco install ffmpeg -y --no-progress
+      - name: skill frontmatter, versions, no symlinks
+        run: bun dev/check-skill.ts
+      - name: install
+        working-directory: skills/kinesis/scripts
+        run: bun install --frozen-lockfile
+      - name: typecheck
+        working-directory: skills/kinesis/scripts
+        run: bunx tsc --noEmit
+      - name: self-checks
+        working-directory: skills/kinesis/scripts
+        run: |
+          foreach ($f in Get-ChildItem src/*.ts) { "== $($f.Name)"; bun $f.FullName; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
+      - name: Playwright Chromium
+        working-directory: skills/kinesis/scripts
+        run: bunx playwright install chromium-headless-shell
+      - name: seek probe
+        run: bun dev/seek-probe.ts
+      - name: CLI probe
+        run: bun dev/cli-probe.ts
+      - name: doctor through bun directly reports ok for bun, ffmpeg, ffprobe, libass, chromium
+        run: |
+          $out = & bun --no-env-file --config=NUL "$env:GITHUB_WORKSPACE\skills\kinesis\scripts\kinesis.ts" doctor 2>&1 | Out-String
+          $out
+          # doctor exits 1 without a Fish key, so each needed check must print its own ok line.
+          foreach ($c in 'bun', 'ffmpeg', 'ffprobe', 'ffmpeg subtitles filter', 'chromium') {
+            if ($out -notmatch "(?m)^ok $([regex]::Escape($c)):") { "FAIL doctor printed no ok line for $c"; exit 1 }
+          }
+          exit 0
+      - name: bun directly from PowerShell 7 and kinesis.cmd from cmd (exact arguments, refusal without flags, project .env ignored)
+        run: ./dev/win-args.ps1
+      - name: bun directly from Windows PowerShell 5.1 and kinesis.cmd from cmd
+        shell: powershell
+        run: ./dev/win-args.ps1

@@ -187,7 +187,7 @@ init → storyboard.json → terms (term audit gate) → scaffold → scenes →
 ```
 
 - **Term audit:** a fresh subagent lists every new term. `tts` refuses to run under 150 spoken words per term or with more than 3 proper nouns.
-- **Voice:** Fish `s2.1-pro`, voice `1892a009ee39412b9eb6f6c9fc3b735a`. `{cue}` marks the word an animation starts on. Each take is transcribed and voiced again once if it differs from the script.
+- **Voice:** Fish `s2.1-pro`, voice `1892a009ee39412b9eb6f6c9fc3b735a`. `{cue}` marks the word an animation starts on. Each take is transcribed and voiced again once if it differs from the script. Each take is written once to its own folder under `audio/`, and a small pointer file names the take in use, so a render never mixes two takes.
 - **Audit:** flags static stretches, jumps, missed cues, caption overlap, and scene errors.
 - **Chapters:** with more than four chapters, the agent gives each chapter to its own subagent. [harnesses.md](skills/kinesis/references/harnesses.md) maps this to each agent.
 

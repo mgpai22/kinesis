@@ -64,12 +64,21 @@ const replaced = (victim: string, ...links: string[]) => {
   for (const l of links) assert.ok(fs.lstatSync(l).isFile(), `${l} is still a symlink`);
 };
 
-// Reserved ids name files the CLI writes for itself, or Windows devices; other score-* ids stay free.
-for (const id of ['report', 'score-0123456789abcdef', 'nul', 'com1']) fails(cli('brief', project(`reserved-${id}`, [{ id, narration: 'One two.' }]).work), 'reserved', id);
+// Reserved ids name files the CLI writes for itself; other score-* ids stay free.
+for (const id of ['report', 'score-0123456789abcdef']) fails(cli('brief', project(`reserved-${id}`, [{ id, narration: 'One two.' }]).work), 'reserved', id);
 for (const id of ['score-face', 'score-1440000', 'console']) ok(cli('brief', project(`free-${id}`, [{ id, narration: 'One two.' }]).work), id);
-// A slug or title that would name a Windows device is refused on every platform.
-fails(cli('init', 'aux'), 'reserved Windows device', 'slug aux');
-fails(cli('init', path.join(root, 'con-title', 'work'), '--title', 'CON.mp4'), 'reserved Windows device', 'title CON.mp4');
+// A chapter id, slug or title that would name a Windows device is refused on Windows and a warning elsewhere,
+// so projects made on Linux or macOS still open.
+const device = (r: SpawnSyncReturns<string>, what: string) => {
+  if (process.platform === 'win32') return fails(r, 'reserved Windows device', what);
+  ok(r, what);
+  assert.match(r.stderr, /WARNING: .*reserved Windows device/, what);
+};
+for (const id of ['nul', 'com1']) device(cli('brief', project(`device-${id}`, [{ id, narration: 'One two.' }]).work), `id ${id}`);
+device(cli('init', 'aux', '--out', root), 'slug aux');
+device(cli('init', path.join(root, 'con-title', 'work'), '--title', 'CON.mp4'), 'title CON.mp4');
+// Run by Bun without the launchers' flags, kinesis.ts refuses and prints the launcher command instead.
+fails(spawnSync(process.execPath, [path.join(scripts, 'kinesis.ts'), 'help'], { encoding: 'utf8' }), 'run Bun with --no-env-file and --config, as in: ', 'bun kinesis.ts without flags');
 
 // The project in the current directory cannot steer kinesis: its .env and bunfig.toml are ignored.
 {

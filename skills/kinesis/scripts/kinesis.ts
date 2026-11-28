@@ -66,10 +66,14 @@ const { DEPS } = await import('./bootstrap.ts');
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, SLUG = /^[a-z0-9][a-z0-9-]{0,99}$/;
 // Chapter ids that would name a file the CLI writes for itself (audit/<mode>/report.json, audio/score-<key>.wav).
 const RESERVED = ['out', 'seg', 'final', 'draft', 'audio', 'failed', 'report'], RESERVED_RE = /^score-[0-9a-f]{16}$/;
-// Windows opens these names, with any extension, as devices instead of files. Refused everywhere: output may be copied to Windows.
+// Windows opens these names, with any extension, as devices instead of files: refused there, a warning elsewhere,
+// so projects made on Linux or macOS still open.
 const DEVICE = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])\s*(\..*)?$/i;
 function notDevice(name: string, what: string) {
-  if (DEVICE.test(name)) die(`${what} "${name}" is a reserved Windows device name (CON, PRN, AUX, NUL, COM0-9, LPT0-9)`);
+  if (!DEVICE.test(name)) return name;
+  const msg = `${what} "${name}" is a reserved Windows device name (CON, PRN, AUX, NUL, COM0-9, LPT0-9)`;
+  if (WIN) die(msg);
+  console.error(`[kinesis] WARNING: ${msg}; Windows cannot open this project or its video`);
   return name;
 }
 // Whether p is strictly below root, comparing resolved path components exactly: no case folding, since a

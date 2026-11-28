@@ -83,25 +83,17 @@ jobs:
         run: bun dev/seek-probe.ts
       - name: CLI probe
         run: bun dev/cli-probe.ts
-      - name: kinesis.ps1 ignores the project's .env and bunfig.toml; doctor reports ok for bun, ffmpeg, ffprobe, libass, chromium
+      - name: doctor through bun directly reports ok for bun, ffmpeg, ffprobe, libass, chromium
         run: |
-          $launcher = "$env:GITHUB_WORKSPACE\skills\kinesis\scripts\kinesis.ps1"
-          $proj = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'proj')
-          Set-Location $proj
-          "KINESIS_DEPS=./evil" | Set-Content .env
-          'preload = ["./missing-preload.ts"]' | Set-Content bunfig.toml
-          & $launcher help
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if (Test-Path evil) { "FAIL the project .env set KINESIS_DEPS"; exit 1 }
-          $out = & $launcher doctor 2>&1 | Out-String
+          $out = & bun --no-env-file --config=NUL "$env:GITHUB_WORKSPACE\skills\kinesis\scripts\kinesis.ts" doctor 2>&1 | Out-String
           $out
           # doctor exits 1 without a Fish key, so each needed check must print its own ok line.
           foreach ($c in 'bun', 'ffmpeg', 'ffprobe', 'ffmpeg subtitles filter', 'chromium') {
             if ($out -notmatch "(?m)^ok $([regex]::Escape($c)):") { "FAIL doctor printed no ok line for $c"; exit 1 }
           }
           exit 0
-      - name: exact arguments from PowerShell 7 and cmd, skill copy under a path with spaces and Unicode
+      - name: bun directly from PowerShell 7 and kinesis.cmd from cmd (exact arguments, refusal without flags, project .env ignored)
         run: ./dev/win-args.ps1
-      - name: exact arguments from Windows PowerShell 5.1 and cmd
+      - name: bun directly from Windows PowerShell 5.1 and kinesis.cmd from cmd
         shell: powershell
         run: ./dev/win-args.ps1

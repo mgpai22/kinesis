@@ -1013,9 +1013,27 @@ async function cmdLesson(pos: string[]) {
   const sb = loadSB(work);
   if (!sb.chapters.some(c => c.quiz?.length)) die('no chapter has a "quiz" in storyboard.json; nothing to build');
   const mode = (['final', 'draft'] as const).find(m => fs.existsSync(path.join(work, m, 'timeline.json'))) ?? die(`no render in ${work}: run render, or final --keep, then lesson`);
-  const made = readJSON<ReturnType<typeof timelineJSON>>(path.join(work, mode, 'timeline.json'));
-  const T = timeline(work, sb, Number(made?.fps) || 30);
-  if (JSON.stringify(made) !== JSON.stringify(timelineJSON(T, made?.fps ?? 0))) die(`storyboard or takes changed since the ${mode} render; render again so the timestamps match the video`);
+  const made = readJSON<ReturnType<typeof timelineJSON>>(path.join(work, mode, 'timeline.json')) ?? die(`${mode}/timeline.json is unreadable; render again`);
+  // Timestamps come from the render's own timeline.json: it is what the video holds. When the takes are current,
+  // recomputing the timeline also proves the storyboard has not moved since; takes from an older kinesis cannot be
+  // recomputed, so those videos are trusted as rendered, as long as the chapters line up.
+  // A take is current when its pointer resolves for today's narration; a take in the pre-pointer layout, audio/<id>.json,
+  // still lends its words to the scene for the stills.
+  const takes = sb.chapters.map(c => {
+    let source: string | undefined;
+    try { source = fishTextHash(c.text, sb.tone); } catch { /* narration an older kinesis allowed */ }
+    const s = source === undefined ? undefined : readTake(path.join(work, 'audio'), c.id, source);
+    return { current: isSilent(c.text) || (!!s?.live && !s.failed), take: s?.live?.take ?? readJSON<Take>(path.join(work, 'audio', `${c.id}.json`)), wav: s?.live?.wav ?? '' };
+  });
+  const current = takes.every(t => t.current);
+  if (made.chapters.map(c => c.id).join() !== sb.chapters.map(c => c.id).join()) die(`chapters changed since the ${mode} render; render again so the timestamps match the video`);
+  if (current && JSON.stringify(made) !== JSON.stringify(timelineJSON(timeline(work, sb, made.fps), made.fps))) die(`storyboard or takes changed since the ${mode} render; render again so the timestamps match the video`);
+  if (!current) log(`takes predate this kinesis, so lesson cannot recheck them; timestamps follow ${mode}/timeline.json as rendered`);
+  const T: Timeline = { total: made.total, chs: sb.chapters.map((c, index) => {
+    const m = made.chapters[index]!, { take: a, wav } = takes[index]!;
+    const words = (a?.words ?? []).map(w => ({ t: r3(w.t + sb.lead), text: w.text, display: w.display ?? w.text }));
+    return { ...c, index, D: m.duration, offset: m.offset, cues: m.cues, words, speech: a?.speech ?? 0, hasAudio: !!a, wav };
+  }) };
   const errors: string[] = [];
   const browser = sb.chapters.some(c => c.quiz?.some(q => q.kind === 'predict')) ? await launch() : null;
   const chapters = [];

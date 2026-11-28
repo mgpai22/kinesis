@@ -238,6 +238,8 @@ A piano and pad score made for each video, ducked under the voice. Set these in 
 
 A chapter may carry a `quiz`: questions that test the idea, not the wording. Without it nothing changes. With it, `lesson` writes one self-contained page, `<Title> - quiz.html`, beside the video: no player, no network, YouTube-style timestamps that open the video at the moment to rewatch.
 
+![A predict card after Reveal: the frame before the cue, the answer, a self-grade checklist and a timestamp to rewatch](docs/images/lesson-quiz.jpg)
+
 ```json
 { "id": "02-combine", "narration": "Add the two waves {combine} and the peaks line up. {cancel} Shift one, and they cancel.",
   "quiz": [

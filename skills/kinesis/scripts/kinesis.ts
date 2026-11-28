@@ -295,8 +295,11 @@ function cmdInit(pos: string[], o: Options) {
     }
     log(`CAUTION: replacing files in ${dst} with the installed runtime; local edits there are lost`);
   }
+  // putFile writes the contents into new files, so a read-only skill install (0444 sources) leaves writable copies
+  // that the next init can replace.
+  fs.mkdirSync(dst, { recursive: true });
   for (const entry of fs.readdirSync(runtime)) {
-    if (entry !== 'templates') fs.cpSync(path.join(runtime, entry), path.join(dst, entry), { recursive: true });
+    if (entry !== 'templates') putFile(path.join(dst, entry), fs.readFileSync(path.join(runtime, entry)));
   }
   fs.cpSync(path.join(DEPS, 'node_modules', 'katex', 'dist'), path.join(dst, 'katex'), { recursive: true });
   const sbf = path.join(work, 'storyboard.json');
@@ -331,6 +334,9 @@ function lint(sb: Storyboard) {
   const errors = lintNarration(sb);
   if (errors.length) die(errors.join('\n'));
 }
+// The recovery steps for a failed term audit, as launcher commands on the resolved work dir.
+const termsFix = (work: string) => `Run ${CLI} terms ${shq(work)}, give the prompt to a fresh-context subagent that writes terms.json, `
+  + `then run ${CLI} terms ${shq(work)} --check.`;
 function cmdTerms(pos: string[], o: Options) {
   const work = workDir(pos[1]), sb = loadSB(work);
   lint(sb);
@@ -339,7 +345,7 @@ function cmdTerms(pos: string[], o: Options) {
     putFile(path.join(work, 'terms-report.json'), JSON.stringify(report, null, 2));
     console.table({ status: report.pass ? 'PASS' : 'FAIL', words: report.words, terms: report.terms,
       properNouns: report.properNouns, wordsPerTerm: report.wordsPerTerm, stale: report.stale });
-    if (!report.pass) die(report.reasons.join('\n'));
+    if (!report.pass) die(`${report.reasons.join('\n')}\n${termsFix(work)}`);
     return;
   }
   const file = path.join(work, 'terms-prompt.md');
@@ -351,7 +357,7 @@ async function cmdTts(pos: string[], o: Options) {
   lint(sb);
   if (!o['skip-audit']) {
     const report = checkTerms(work, sb);
-    if (!report.pass) die(`${report.reasons.join('\n')}\nRun ${CLI} terms ${shq(pos[1]!)} and complete terms.json, then run terms --check.`);
+    if (!report.pass) die(`${report.reasons.join('\n')}\n${termsFix(work)}`);
   }
   under(work, 'audio', 'failed');
   await voiceChapters(work, sb, { force: !!o.force, model: option(o, 'model'), voice: option(o, 'voice'), check: !o['no-check'] }, log);

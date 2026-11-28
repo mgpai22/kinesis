@@ -6,12 +6,13 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 const STALE_MS = 10 * 60_000;
 const src = import.meta.dir;
 const key = createHash('sha256').update(readFileSync(join(src, 'package.json'))).update(readFileSync(join(src, 'bun.lock'))).digest('hex').slice(0, 16);
-const root = process.env.KINESIS_DEPS || join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'kinesis', 'deps');
+// Absolute, so createRequire accepts it even when KINESIS_DEPS is relative (resolved against the current directory).
+const root = resolve(process.env.KINESIS_DEPS || join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'kinesis', 'deps'));
 export const DEPS = join(root, key);
 const keyFile = join(DEPS, '.kinesis-install-key'), lock = `${DEPS}.lock`;
 const ready = () => { try { return readFileSync(keyFile, 'utf8').trim() === key; } catch { return false; } };
@@ -45,7 +46,7 @@ if (!ready()) {
         const r = spawnSync(process.execPath, ['install', '--frozen-lockfile', '--production'], { cwd: DEPS, stdio: ['ignore', 2, 2] });
         if (r.status !== 0) {
           unlock(); // process.exit skips finally
-          fail(`bun install failed in ${DEPS} (exit ${r.status ?? r.signal}); run kinesis again to retry, or run that command there to see why`);
+          fail(`bun install failed in ${DEPS} (exit ${r.status ?? r.signal}); rerun the same command to retry, or run that bun install there to see why`);
         }
         writeFileSync(keyFile, key + '\n'); // written last: its presence means the install finished
       }

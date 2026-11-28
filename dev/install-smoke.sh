@@ -27,6 +27,11 @@ entries=$(ls -A "$KINESIS_DEPS")
 echo "== deps cache: $entries"
 [ "$(echo "$entries" | wc -l)" = 1 ] && [ -f "$KINESIS_DEPS/$entries/.kinesis-install-key" ] || { echo 'FAIL expected exactly one finished install'; exit 1; }
 
+# The read-only copy's runtime files are 0444; init must leave writable copies so a second init can refresh them.
+for n in 1 2; do sh "$cli" init "$t/w/work" >"$t/init.log" 2>&1 || { cat "$t/init.log"; echo "FAIL init run $n"; exit 1; }; done
+[ -w "$t/w/work/runtime/base.css" ] || { echo 'FAIL runtime copy is not writable'; exit 1; }
+echo '== init twice on a read-only install: ok'
+
 if [ "${CHROMIUM:-}" = 1 ]; then (cd "$KINESIS_DEPS/$entries" && bunx playwright install --with-deps chromium-headless-shell); fi
 out=$(sh "$cli" doctor 2>&1) || true
 echo "== doctor"; echo "$out"

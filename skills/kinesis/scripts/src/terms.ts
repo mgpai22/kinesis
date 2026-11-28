@@ -80,7 +80,7 @@ export function checkTerms(work: string, sb: Storyboard): TermsResult {
   } catch (error) {
     const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT';
     result.reasons.push(missing
-      ? `Missing ${file}. Run kinesis terms ${sb.slug}, give the prompt to a fresh-context subagent, then run kinesis terms ${sb.slug} --check.`
+      ? `Missing ${file}.`
       : `Cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`);
     return result;
   }
@@ -90,7 +90,7 @@ export function checkTerms(work: string, sb: Storyboard): TermsResult {
   }
   if (!nonempty(data.narrationHash)) result.reasons.push('narrationHash must be a non-empty string.');
   result.stale = data.narrationHash !== narrationHash(sb);
-  if (result.stale) result.reasons.push(`Term audit is stale. Run kinesis terms ${sb.slug} again for the current narration.`);
+  if (result.stale) result.reasons.push('Term audit is stale: it was made for other narration.');
 
   for (const [field, label] of [['terms', 'term'], ['properNouns', 'name']] as const) {
     const entries = data[field];
@@ -177,7 +177,7 @@ if (import.meta.main) {
   };
   const save = (value: unknown) => writeFileSync(join(work, 'terms.json'), JSON.stringify(value));
   try {
-    assert.match(checkTerms(work, sb).reasons.join(' '), /Run kinesis terms audit-check/);
+    assert.match(checkTerms(work, sb).reasons.join(' '), /Missing .*terms\.json/);
     assert.equal(checkTerms(work, sb).pass, false);
     save(data);
     assert.equal(checkTerms(work, sb).pass, true);

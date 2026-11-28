@@ -4,7 +4,7 @@
 
 - License the project under MIT.
 - Move the skill to `skills/kinesis/`, with the CLI in `skills/kinesis/scripts/`, so `npx skills`, `gh skill` and plugin installers copy one folder that works on its own.
-- Add `scripts/kinesis`, a POSIX sh launcher that finds its own folder through symlinks and requires Bun 1.4.4 or later. Docs and printed commands run it as `sh <skill>/scripts/kinesis`, since `gh skill` and Codex copies drop the execute bit.
+- Add `scripts/kinesis`, a POSIX sh launcher that finds its own folder through symlinks and requires Bun 1.4.4 or later. It runs Bun with `--no-env-file --config=/dev/null`, so a `.env` or `bunfig.toml` in the current project cannot change kinesis settings or preload code. Docs and printed commands run it as `sh <skill>/scripts/kinesis`, since `gh skill` and Codex copies drop the execute bit.
 - Add a bootstrap step: on first run, and again when `package.json` or `bun.lock` changes, the CLI installs its locked packages into a per-lock folder under `~/.cache/kinesis/deps` (`$XDG_CACHE_HOME`, `$KINESIS_DEPS`). The skill folder can be read-only, and concurrent first runs wait on one install.
 - Add `kinesis doctor`: checks Bun, ffmpeg with libass, ffprobe, the Chromium headless shell (`--install` downloads it), the Fish key and Fish reachability, and prints fix commands.
 - Make SKILL.md work in any agent: `<skill>` paths, plain subagent wording, and `references/harnesses.md` for per-agent tools.

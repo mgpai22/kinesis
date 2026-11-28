@@ -178,16 +178,18 @@ Ask your agent:
 Make an explainer video of how KV caching works.
 ```
 
+The agent first asks how deep the video should go, in your own words, and for a request that names a product or API, a few more questions. It then shows you a chapter plan to change before it writes anything.
+
 Or type `/kinesis how KV caching works` where your agent supports slash commands (`/kinesis:kinesis` for the Claude Code plugin). Ask for `--plain` for diagrams of systems or agents. Output goes to `~/Videos/kinesis/<slug>/<Title>.mp4` (`%USERPROFILE%\Videos\kinesis\…` on Windows), or `--out DIR`, or `$KINESIS_OUT` (`$env:KINESIS_OUT` in PowerShell).
 
 ## How it works
 
 ```text
-init → intake (questions + depth) → plan → storyboard.json → terms (term audit gate) → scaffold → scenes → tts → render + audit → final
+init → intake (questions + depth) → plan (optional) → storyboard.json → terms (term audit gate) → scaffold → scenes → tts → render + audit → final
 ```
 
-- **Intake:** every video starts with clarifying questions, drafted by a light model and answered by you. You describe the depth in your own words, for example "the API at the request level, I write code". A light model turns your answers into `depth.json`, which sets what the viewer already knows, what may appear on screen, and how strict the term audit is.
-- **Plan:** `plan <slug> add|set|must|avoid|move|rm` edits a chapter outline in `plan.json`. Changing an entry marks only that chapter for rewriting, and `tts` waits until it is rewritten.
+- **Intake:** every new video starts with a fixed question: you describe the depth in your own words, for example "the API at the request level, I write code". For a request that names a product, API or workflow, a light model drafts up to four more questions. A light model turns your answers into `depth.json`, which sets what the viewer already knows, what may appear on screen, and how strict the term audit is. Projects made before intake keep the strict newcomer budget.
+- **Plan:** `plan <slug> add|set|must|avoid|move|rm` edits a chapter outline in `plan.json`. Changing an entry marks only that chapter for rewriting, a new depth profile marks every chapter, and `tts` and `final` wait until they are rewritten.
 - **Term audit:** a fresh subagent lists every new term for the viewer you described. `tts` refuses to run below the profile's words-per-term budget (40 to 150) or above its proper-noun limit (3 to 15).
 - **Voice:** Fish `s2.1-pro`, voice `1892a009ee39412b9eb6f6c9fc3b735a`. `{cue}` marks the word an animation starts on. Each take is transcribed and voiced again once if it differs from the script. Each take is written once to its own folder under `audio/`, and a small pointer file names the take in use, so a render never mixes two takes.
 - **Audit:** flags static stretches, jumps, missed cues, caption overlap, and scene errors.

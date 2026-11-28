@@ -3,7 +3,7 @@
 SKILL.md uses plain words for three things your agent does with its own tools:
 
 - **`<skill>`**: the absolute directory that holds the loaded SKILL.md. Claude Code and Grok Build expand `${CLAUDE_SKILL_DIR}` to it in the skill text; other agents show the path in the skill listing (table below).
-- **A fresh-context subagent**: a child agent that starts with no memory of this conversation. The term audit needs one. Chapter work uses one per chapter.
+- **A fresh-context subagent**: a child agent that starts with no memory of this conversation. The term audit and the intake steps (drafting questions, writing the depth profile) need one each. Chapter work uses one per chapter.
 - **Send fixes back to the same subagent**: continue a chapter subagent so it keeps its chapter context.
 
 No agent runs commands from the skill directory, so always write the full path: `sh <skill>/scripts/kinesis`. On native Windows, use `& bun --no-env-file --config=NUL '<skill>\scripts\kinesis.ts'` in PowerShell or `"<skill>\scripts\kinesis.cmd"` in cmd.

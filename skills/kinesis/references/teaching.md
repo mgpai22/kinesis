@@ -60,7 +60,7 @@ An audit failure requires a script rewrite. A slower voice does not reduce the n
 The CLI prepares the prompt. It does not call an audit model itself.
 Keep the auditor separate from the agent that wrote the explanation. Do not send earlier drafts or explanations of difficult words.
 
-The prompt casts the auditor as the viewer described in `depth.json`, hearing the script once, and lists what that viewer already knows. Without a profile it is a curious non-expert.
+The prompt casts the auditor as the viewer described in `depth.json`, hearing the script once. It passes the viewer description and the known terms as quoted data, and only the known terms that the script says; prior knowledge excuses those terms and nothing else. Without a profile (a project made before intake) it is a curious non-expert with the newcomer budget.
 It asks for every unfamiliar term or name in first-appearance order, plus a separate list of proper nouns.
 Each entry records its first global spoken-word number, starting at one.
 Word numbers continue across chapters. A term also records the chapter id at that position.

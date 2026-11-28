@@ -1,0 +1,64 @@
+// Repo checks the skill installers do not make: SKILL.md frontmatter against the Agent Skills spec
+// (https://agentskills.io/specification), one version in every place, no symlinks and no
+// machine-specific path under skills/.
+// Usage: bun dev/check-skill.ts
+import fs from 'node:fs';
+import path from 'node:path';
+
+const repo = path.join(import.meta.dir, '..');
+const skills = path.join(repo, 'skills');
+const errors: string[] = [];
+const fail = (m: string) => errors.push(m);
+const read = (rel: string) => fs.readFileSync(path.join(repo, rel), 'utf8');
+
+const SPEC_FIELDS: Record<string, true> = { name: true, description: true, license: true, compatibility: true, metadata: true, 'allowed-tools': true };
+const versions: Record<string, unknown> = {};
+for (const name of fs.readdirSync(skills)) {
+  const rel = `skills/${name}/SKILL.md`;
+  if (!fs.existsSync(path.join(repo, rel))) { fail(`${rel}: missing`); continue; }
+  const m = read(rel).match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
+  if (!m) { fail(`${rel}: no YAML frontmatter`); continue; }
+  const fm = Bun.YAML.parse(m[1]!) as Record<string, unknown>;
+  for (const k of Object.keys(fm)) if (!SPEC_FIELDS[k]) fail(`${rel}: field "${k}" is not in the spec`);
+  const n = fm.name;
+  if (n !== name) fail(`${rel}: name "${n}" must equal the folder name "${name}"`);
+  if (typeof n !== 'string' || n.length > 64 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(n)) fail(`${rel}: name must be 1-64 of a-z, 0-9 and single inner hyphens`);
+  const d = fm.description;
+  if (typeof d !== 'string' || !d.trim() || d.length > 1024) fail(`${rel}: description must be 1-1024 characters (has ${typeof d === 'string' ? d.length : typeof d})`);
+  if ('compatibility' in fm && (typeof fm.compatibility !== 'string' || !fm.compatibility || fm.compatibility.length > 500)) fail(`${rel}: compatibility must be 1-500 characters`);
+  const meta = fm.metadata;
+  if (meta !== undefined && (typeof meta !== 'object' || meta === null || Object.values(meta).some(v => typeof v !== 'string'))) fail(`${rel}: metadata must map strings to strings`);
+  if (name === 'kinesis') versions[`${rel} metadata.version`] = (meta as Record<string, unknown> | undefined)?.version;
+}
+
+versions['.claude-plugin/plugin.json version'] = JSON.parse(read('.claude-plugin/plugin.json')).version;
+versions['skills/kinesis/scripts/package.json version'] = JSON.parse(read('skills/kinesis/scripts/package.json')).version;
+versions['CHANGELOG.md first ## heading'] = read('CHANGELOG.md').match(/^## \[?v?(\d+\.\d+\.\d+[^\]\s]*)/m)?.[1];
+if (new Set(Object.values(versions)).size !== 1 || Object.values(versions).some(v => typeof v !== 'string')) {
+  fail(`versions differ:\n${Object.entries(versions).map(([k, v]) => `  ${k}: ${v}`).join('\n')}`);
+}
+
+// Installers copy skills/ as files; a symlink breaks on Windows and in copies that do not follow links.
+// node_modules is gitignored, installed per machine, and holds its own links, so it is skipped.
+const walk = (dir: string) => {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name), rel = path.relative(repo, p);
+    if (e.name === 'node_modules') continue;
+    if (e.isSymbolicLink()) fail(`${rel}: symlink`);
+    else if (e.isDirectory()) walk(p);
+    else if (fs.readFileSync(p).includes('~/dev/kinesis')) fail(`${rel}: contains ~/dev/kinesis`);
+  }
+};
+walk(skills);
+
+// gh skill and Codex copies drop the launcher's execute bit, so docs must run it through sh.
+const docs = ['README.md', 'AGENTS.md', 'skills/kinesis/SKILL.md', ...fs.readdirSync(path.join(skills, 'kinesis', 'references')).map(f => `skills/kinesis/references/${f}`)];
+for (const rel of docs) {
+  read(rel).split('\n').forEach((l, i) => { if (/(?<!sh )<skill>\/scripts\/kinesis /.test(l)) fail(`${rel}:${i + 1}: run the launcher as sh <skill>/scripts/kinesis`); });
+}
+
+if (errors.length) {
+  console.error(errors.map(e => `FAIL ${e}`).join('\n'));
+  process.exit(1);
+}
+console.log(`ok skills/: frontmatter, version ${Object.values(versions)[0]}, no symlinks, no ~/dev/kinesis`);

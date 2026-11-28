@@ -1,0 +1,10 @@
+{
+  "name": "kinesis",
+  "version": "0.2.0",
+  "description": "Make narrated explainer videos: storyboard, Fish Audio narration with word-level cues, HTML scenes rendered by Playwright, and ffmpeg stitching with captions and music.",
+  "author": { "name": "mgpai22" },
+  "license": "MIT",
+  "repository": "https://github.com/mgpai22/kinesis",
+  "keywords": ["video", "explainer", "animation", "narration", "teaching"],
+  "skills": "./skills/"
+}

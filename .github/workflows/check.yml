@@ -1,0 +1,53 @@
+name: check
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.x
+      - name: ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: skill frontmatter, versions, no symlinks
+        run: bun dev/check-skill.ts
+      - name: skills CLI finds exactly kinesis
+        run: |
+          out=$(npx -y skills@1.9.1 add . --list 2>&1 < /dev/null | sed 's/\x1b\[[0-9;]*m//g')
+          echo "$out"
+          echo "$out" | grep -Eq 'Found 1 skill\b'
+          echo "$out" | grep -Eq '^│ +kinesis$'
+      - name: install
+        working-directory: skills/kinesis/scripts
+        run: bun install --frozen-lockfile
+      - name: typecheck
+        working-directory: skills/kinesis/scripts
+        run: bunx tsc --noEmit
+      - name: self-checks
+        working-directory: skills/kinesis/scripts
+        run: for f in src/*.ts; do echo "== $f"; bun "$f"; done
+      - name: Playwright Chromium
+        working-directory: skills/kinesis/scripts
+        run: bunx playwright install --with-deps chromium-headless-shell
+      - name: seek probe
+        working-directory: skills/kinesis/scripts
+        run: bun ../../../dev/seek-probe.ts
+      - name: CLI probe
+        working-directory: skills/kinesis/scripts
+        run: bun ../../../dev/cli-probe.ts
+
+  install-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.x
+      - name: ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: read-only 0644 copy, concurrent first runs, doctor
+        run: CHROMIUM=1 sh dev/install-smoke.sh

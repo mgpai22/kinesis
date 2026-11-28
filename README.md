@@ -8,14 +8,17 @@ An OMP skill that turns a concept into a narrated, captioned, 3Blue1Brown-style 
 
 ## Prerequisites
 
-- Linux or macOS.
-- [Bun](https://bun.sh) 1.4.4 or later.
-- `ffmpeg` and `ffprobe` on `PATH`, built with libass.
+- Linux, macOS, WSL, or Windows 10/11 (native, PowerShell).
+- [Bun](https://bun.sh) 1.4.4 or later. On Windows: `powershell -c "irm bun.sh/install.ps1 | iex"`.
+- `ffmpeg` and `ffprobe` on `PATH`, built with libass. On Windows: `winget install Gyan.FFmpeg` or `choco install ffmpeg`.
+- `git`.
 - A [Fish Audio](https://fish.audio/app/developers) API key with API balance. App credits do not pay for the API.
 
 ## Install (for agents)
 
 Run these steps in order. Do not print the API key.
+
+Linux, macOS, or WSL:
 
 ```sh
 git clone git@github.com:mgpai22/kinesis.git ~/dev/kinesis
@@ -28,9 +31,24 @@ printf 'FISH_API_KEY=%s\n' "$FISH_API_KEY" > ~/.config/kinesis/env
 chmod 600 ~/.config/kinesis/env
 ```
 
-CAUTION: `install-skill` replaces the files in `~/.omp/agent/skills/kinesis/`. It writes the clone path into the installed `SKILL.md`, so any clone location works. Run it again after you pull.
+Windows (PowerShell):
 
-Check the install with `bun run typecheck` and `bun kinesis.ts help`.
+```powershell
+git clone git@github.com:mgpai22/kinesis.git "$HOME\dev\kinesis"
+cd "$HOME\dev\kinesis"
+bun install
+bunx playwright install chromium-headless-shell
+bun run install-skill            # copies skill\ to $HOME\.omp\agent\skills\kinesis\
+New-Item -ItemType Directory -Force "$HOME\.config\kinesis" | Out-Null
+Set-Content -NoNewline -Encoding ascii "$HOME\.config\kinesis\env" "FISH_API_KEY=$env:FISH_API_KEY"
+icacls "$HOME\.config\kinesis\env" /inheritance:r /grant:r "$($env:USERNAME):F"
+```
+
+Keep `-Encoding ascii`: PowerShell 5 can otherwise write a byte-order mark. The `icacls` line is optional; it limits the file to your account.
+
+CAUTION: `install-skill` replaces the files in `~/.omp/agent/skills/kinesis/` (`%USERPROFILE%\.omp\agent\skills\kinesis\` on Windows). It writes the clone path into the installed `SKILL.md`, so any clone location works. On Windows it writes the absolute path with forward slashes (`C:/Users/you/dev/kinesis`), because cmd and PowerShell do not expand `~` in program arguments. Run it again after you pull.
+
+Check the install with `bun run typecheck` and `bun kinesis.ts help`. If Chromium is missing, run `bunx playwright install chromium-headless-shell` from the clone.
 
 ## Use
 
@@ -49,7 +67,15 @@ init → storyboard.json → terms (term audit gate) → scaffold → scenes →
 
 ![Motion audit](docs/images/audit.jpg)
 
-Output goes to `~/Videos/kinesis/<slug>/<Title>.mp4` (or `--out DIR`, or `$KINESIS_OUT`).
+Output goes to `~/Videos/kinesis/<slug>/<Title>.mp4` (`%USERPROFILE%\Videos\kinesis\…` on Windows), or `--out DIR`, or `$KINESIS_OUT` (`$env:KINESIS_OUT` in PowerShell).
+
+## Windows notes
+
+- Bun must be 1.4.4 or later (`bun upgrade`). Older Bun cannot talk to Chromium on Windows; `render` and `frame` stop with an upgrade message.
+- `brief` prints paths double-quoted with forward slashes, so its commands paste into PowerShell, cmd, or Git Bash.
+- Publishing replaces the `.mp4` by rename. Close the video in any player before you rerun `final` or `render`; a locked file fails after short retries.
+- The symlink safety tests need Windows Developer Mode. Without it they are skipped.
+- Captions use Segoe UI Semibold, which ships with Windows.
 
 ## Music
 

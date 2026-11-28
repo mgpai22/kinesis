@@ -39,10 +39,21 @@ function take(work: string, sb: Storyboard, id: string, recorded: string, displa
   fs.writeFileSync(`${a}.json`, JSON.stringify({ source: fishTextHash(recorded, sb.tone), words, cues, speech: 1.5, model: sb.model, voice: sb.voice }));
   fs.writeFileSync(`${a}.hash`, 'fixture\n');
 }
+// Windows without Developer Mode refuses file symlinks (EPERM): plant none and return false so the caller skips its checks.
 const plant = (victim: string, ...links: string[]) => {
   fs.writeFileSync(victim, 'victim');
-  for (const l of links) { fs.mkdirSync(path.dirname(l), { recursive: true }); fs.symlinkSync(victim, l); }
+  for (const l of links) {
+    fs.mkdirSync(path.dirname(l), { recursive: true });
+    try { fs.symlinkSync(victim, l); } catch (e) {
+      if (process.platform !== 'win32' || (e as NodeJS.ErrnoException).code !== 'EPERM') throw e;
+      console.log('skipping symlink checks: enable Windows Developer Mode to run them');
+      return false;
+    }
+  }
+  return true;
 };
+// Directory links: junctions on Windows need no privilege and still read as symlinks to lstat.
+const dirLink = process.platform === 'win32' ? 'junction' : 'dir';
 const replaced = (victim: string, ...links: string[]) => {
   assert.equal(fs.readFileSync(victim, 'utf8'), 'victim', 'a write followed a planted symlink');
   for (const l of links) assert.ok(fs.lstatSync(l).isFile(), `${l} is still a symlink`);
@@ -58,10 +69,10 @@ for (const id of ['score-face', 'score-1440000']) ok(cli('brief', project(`free-
   const elsewhere = path.join(root, 'elsewhere'), rt = path.join(work, 'runtime');
   fs.mkdirSync(elsewhere);
   fs.rmSync(path.join(rt, 'katex'), { recursive: true });
-  fs.symlinkSync(elsewhere, path.join(rt, 'katex'));
+  fs.symlinkSync(elsewhere, path.join(rt, 'katex'), dirLink);
   fails(cli('init', work), 'symlink', 'linked runtime/katex');
   fs.rmSync(rt, { recursive: true });
-  fs.symlinkSync(elsewhere, rt);
+  fs.symlinkSync(elsewhere, rt, dirLink);
   fails(cli('init', work), 'symlink', 'linked runtime/');
   assert.deepEqual(fs.readdirSync(elsewhere), [], 'init copied through a symlink');
 }
@@ -132,14 +143,14 @@ for (const enabled of [false, true]) {
     d('draft', 'video.mp4'), d('draft', 'out.mp4'), d('draft', 'caps', 'c1.srt'), d('draft', 'clips', 'c1.meta.json'),
     path.join(work, '..', 'draft', 'Probe - draft.mp4'), d('frames', 'c1@0.5.png'), d('storyboard', 'storyboard.md'),
     d('audit', 'draft', 'c1.report.json'), d('audit', 'draft', 'report.json')];
-  plant(victim, ...links);
+  const planted = plant(victim, ...links);
   ok(cli('terms', work), 'terms');
   ok(cli('render', work, '--res', '320x180', '--fps', '10'), 'render');
   assert.match(fs.readFileSync(d('draft', 'captions.srt'), 'utf8'), /this — then/);
   ok(cli('frame', work, 'c1', '0.5', '--w', '320'), 'frame');
   ok(cli('storyboard', work, '--jobs', '1'), 'storyboard');
   ok(cli('audit', work, '--jobs', '1'), 'audit');
-  replaced(victim, ...links);
+  if (planted) replaced(victim, ...links);
 }
 fs.rmSync(root, { recursive: true, force: true });
 console.log('cli-probe ok');

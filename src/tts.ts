@@ -1,9 +1,10 @@
 import { deepStrictEqual, equal, rejects, throws } from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fishKey } from './env.ts';
+import { renameOver } from './fsx.ts';
 import { assess, transcribe } from './voicecheck.ts';
 import { DEFAULT_MODEL, DEFAULT_TONE, DEFAULT_VOICE, type Storyboard, type Take, type TakeWord } from './types.ts';
 import { isSilent, normWord, spokenTokens, spokenWords } from './words.ts';
@@ -309,7 +310,7 @@ async function commitTake(path: string, audio: Buffer, take: Take, hash: string)
     await writeFile(`${temp}.hash`, hash + '\n');
     await rm(`${path}.hash`, { force: true });
     await rm(`${path}.json`, { force: true });
-    for (const ext of ['wav', 'json', 'hash']) await rename(`${temp}.${ext}`, `${path}.${ext}`);
+    for (const ext of ['wav', 'json', 'hash']) await renameOver(`${temp}.${ext}`, `${path}.${ext}`);
   } finally { for (const ext of ['wav', 'json', 'hash']) await rm(`${temp}.${ext}`, { force: true }); }
 }
 
@@ -318,7 +319,7 @@ async function putFile(dst: string, data: string | Uint8Array): Promise<void> {
   const temp = `${dst}.${randomUUID()}.tmp`;
   try {
     await writeFile(temp, data, { flag: 'wx' });
-    await rename(temp, dst);
+    await renameOver(temp, dst);
   } finally { await rm(temp, { force: true }); }
 }
 
@@ -409,7 +410,7 @@ export async function voiceChapters(work: string, sb: Storyboard, opts: { force?
         await rm(`${path}.hash`, { force: true });
         await putFile(jsonTo, takeJson(stale));
         await rm(`${path}.json`, { force: true });
-        await rename(`${path}.wav`, wavTo);
+        await renameOver(`${path}.wav`, wavTo);
       }
     }
   }
@@ -508,7 +509,18 @@ if (import.meta.main) {
   // Failure diagnostics replace symlinks planted at their names instead of writing through them.
   const victim = `${work}.victim`;
   await writeFile(victim, 'victim');
-  const plant = async (...names: string[]) => { for (const name of names) await symlink(victim, join(work, 'audio/failed', name)); };
+  // Windows without Developer Mode refuses file symlinks (EPERM): plant nothing, and the checks below pass trivially.
+  let linked = true;
+  const plant = async (...names: string[]) => {
+    for (const name of names) {
+      if (!linked) return;
+      try { await symlink(victim, join(work, 'audio/failed', name)); } catch (e) {
+        if (process.platform !== 'win32' || (e as NodeJS.ErrnoException).code !== 'EPERM') throw e;
+        linked = false;
+        console.log('skipping symlink checks: enable Windows Developer Mode to run them');
+      }
+    }
+  };
   const replaced = async (...names: string[]) => {
     equal(await readFile(victim, 'utf8'), 'victim');
     for (const name of names) equal((await lstat(join(work, 'audio/failed', name))).isFile(), true, name);

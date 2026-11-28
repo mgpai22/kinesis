@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /// <reference lib="dom" />
-import { chromium, type Browser, type Page } from 'playwright';
+import type { Browser, Page } from 'playwright';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -13,6 +13,8 @@ import { isSilent, spokenTokens } from './src/words.ts';
 import { fishTextHash, lintNarration, toFishText, voiceChapters } from './src/tts.ts';
 import { checkTerms, termPrompt } from './src/terms.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
+import { launchChromium } from './src/browser.ts';
+import { renameOverSync } from './src/fsx.ts';
 
 const HERE = import.meta.dir;
 const AUDIT_FPS = 4;
@@ -39,7 +41,11 @@ const safeName = (s: string) => s.replace(/[<>:"/\\|?*\x00-\x1f]/g, '').replace(
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 const clock = (s: number) => { s = Math.max(0, s); const m = Math.floor(s / 60); return `${m}:${String(Math.floor(s % 60)).padStart(2, '0')}`; };
 const escapeHTML = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-const shq = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+// A path quoted for a copy-paste command. On Windows: double quotes and forward slashes, which PowerShell, cmd,
+// Git Bash and Bun all accept (Windows paths cannot contain '"').
+const shq = (s: string) => process.platform === 'win32' ? `"${s.replaceAll('\\', '/')}"` : `'${s.replaceAll("'", `'\\''`)}'`;
+// arg names a path rather than a slug: absolute, or holding '/' (or '\\' on Windows).
+const isPathArg = (arg: string) => path.isAbsolute(arg) || arg.includes('/') || arg.includes(path.sep);
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, SLUG = /^[a-z0-9][a-z0-9-]{0,99}$/;
 // Chapter ids that would name a file the CLI writes for itself (audit/<mode>/report.json, audio/score-<key>.wav).
 const RESERVED = ['out', 'seg', 'final', 'draft', 'audio', 'failed', 'report'], RESERVED_RE = /^score-[0-9a-f]{16}$/;
@@ -117,7 +123,7 @@ function slugWorkDir(slug: string) { return path.join(conceptRoot(), slug, 'work
 function workDir(arg: string | undefined) {
   if (!arg) die('missing <slug|workdir>');
   if (fs.existsSync(arg) && fs.statSync(arg).isDirectory() && fs.existsSync(path.join(arg, 'storyboard.json'))) return path.resolve(arg);
-  if (path.isAbsolute(arg) || arg.includes(path.sep)) die(`no storyboard.json in ${arg}`);
+  if (isPathArg(arg)) die(`no storyboard.json in ${arg}`);
   return slugWorkDir(slugify(arg));
 }
 function conceptDirOf(work: string, sb: Storyboard) {
@@ -128,12 +134,12 @@ function conceptDirOf(work: string, sb: Storyboard) {
 const tempFor = (dst: string) => { const ext = path.extname(dst); return path.join(path.dirname(dst), `.${path.basename(dst, ext)}.${randomUUID()}.tmp${ext}`); };
 function putFile(dst: string, data: string | Uint8Array) {
   const tmp = tempFor(dst);
-  try { fs.writeFileSync(tmp, data, { flag: 'wx' }); fs.renameSync(tmp, dst); } finally { fs.rmSync(tmp, { force: true }); }
+  try { fs.writeFileSync(tmp, data, { flag: 'wx' }); renameOverSync(tmp, dst); } finally { fs.rmSync(tmp, { force: true }); }
 }
 // ffmpeg `args` with a fresh output file appended, renamed over dst on success.
 async function ffmpegTo(dst: string, args: string[], opts: { cwd?: string } = {}) {
   const tmp = tempFor(dst);
-  try { await run('ffmpeg', [...args, tmp], opts); fs.renameSync(tmp, dst); } finally { fs.rmSync(tmp, { force: true }); }
+  try { await run('ffmpeg', [...args, tmp], opts); renameOverSync(tmp, dst); } finally { fs.rmSync(tmp, { force: true }); }
 }
 // Stage every file next to its destination, then rename them all into place.
 // ponytail: the renames run one at a time, so a failed later rename leaves earlier files published (it is
@@ -146,7 +152,7 @@ function install(pairs: [string, string][]) {
       const tmp = tempFor(dst); staged.push([tmp, dst]);
       fs.copyFileSync(src, tmp, fs.constants.COPYFILE_EXCL);
     }
-    for (const [tmp, dst] of staged) fs.renameSync(tmp, dst);
+    for (const [tmp, dst] of staged) renameOverSync(tmp, dst);
   } finally { for (const [tmp] of staged) fs.rmSync(tmp, { force: true }); }
 }
 function copyDraftForReview(work: string, sb: Storyboard) {
@@ -275,7 +281,7 @@ function sceneTemplate(style: Storyboard['style'], ch: Chapter, n: number) {
 }
 // init <slug> makes <root>/<slug>/work; init <path> (absolute or containing a separator) uses that path.
 function cmdInit(pos: string[], o: Options) {
-  const arg = pos[1] || 'concept', byPath = path.isAbsolute(arg) || arg.includes(path.sep);
+  const arg = pos[1] || 'concept', byPath = isPathArg(arg);
   const work = byPath ? path.resolve(arg) : slugWorkDir(slugify(arg));
   const slug = slugify(byPath ? path.basename(path.basename(work) === 'work' ? path.dirname(work) : work) : arg);
   const style = o.plain ? 'plain' : '3blue';
@@ -358,7 +364,7 @@ async function cmdTts(pos: string[], o: Options) {
 
 // ---------------- render ----------------
 async function launch() {
-  return chromium.launch({ headless: true, args: ['--force-color-profile=srgb', '--disable-lcd-text', '--font-render-hinting=none'] });
+  return launchChromium(['--force-color-profile=srgb', '--disable-lcd-text', '--font-render-hinting=none']);
 }
 async function openScene(browser: Browser, work: string, sb: Storyboard, T: Timeline, ch: TimedChapter, w: number, h: number, errors: string[]) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });

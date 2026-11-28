@@ -1,6 +1,6 @@
 // Seek purity check for runtime/runtime.js: every t must give the same computed styles in any seek order.
 // Usage: bun scripts/seek-probe.ts [path/to/runtime.js]
-import { chromium } from 'playwright';
+import { launchChromium } from '../src/browser.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -41,7 +41,7 @@ window.scene = V => {
 </script></body></html>`);
 
 const ids = ['a', 'b', 'c', 'd', 'k', 'lazy', 'pkt', 'lib', 'h', 'hr', 'x', 'lbl'];
-const browser = await chromium.launch({ headless: true });
+const browser = await launchChromium();
 const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
 // The page globals runtime.js defines; the probe page is ours, so the cast is the boundary.
 type Rt = { __CHAPTER: unknown; __ready: Promise<unknown>; __seek: (t: number) => Promise<void> };

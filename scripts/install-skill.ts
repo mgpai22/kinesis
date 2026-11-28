@@ -11,7 +11,9 @@ const repo = resolve(import.meta.dir, '..');
 const source = join(repo, 'skill');
 const target = join(homedir(), '.omp/agent/skills/kinesis');
 // SKILL.md names the CLI as ~/dev/kinesis; point it at wherever this repo is cloned.
-const repoPath = repo.startsWith(homedir() + '/') ? '~' + repo.slice(homedir().length) : repo;
+// On Windows cmd and PowerShell do not expand '~' in bun's arguments: write the absolute path, with forward slashes.
+const repoPath = process.platform === 'win32' ? repo.replaceAll('\\', '/')
+  : repo.startsWith(homedir() + '/') ? '~' + repo.slice(homedir().length) : repo;
 console.log(`CAUTION: this replaces matching files in ${target}.`);
 if (dryRun) {
   console.log(`[kinesis] Would write ${join(target, 'SKILL.md')} (CLI path ${repoPath})`);

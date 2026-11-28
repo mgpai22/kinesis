@@ -18,6 +18,7 @@ Use `--plain` at `init` for diagrams of systems or agents.
 ## Workflow
 
 CAUTION: `final` replaces published outputs and deletes `work/` and `draft/` unless `--keep` is set. Confirm before it runs.
+On Windows, ask the user to close the video in any player before `final` or `render`; a locked `.mp4` fails after short retries.
 
 1. **Understand.** Choose the learner's question, the concrete example, and the ideas needed to answer it. Verify uncertain claims.
 2. **Storyboard.** Run `init <slug> --title "Title"`, then edit `work/storyboard.json`. Use strict JSON, one idea per chapter.
@@ -57,7 +58,7 @@ The scene path is relative to `work/` and must stay inside `work/scenes/`, symli
 ```
 
 - Fish defaults: voice `1892a009ee39412b9eb6f6c9fc3b735a`, model `s2.1-pro`. Override with `tts --voice ID --model M`, or storyboard `voice` and `model`.
-- Set `FISH_API_KEY` in the environment or `~/.config/kinesis/env` as `FISH_API_KEY=…`. Never print the key. The account needs API balance.
+- Set `FISH_API_KEY` in the environment or `~/.config/kinesis/env` (`%USERPROFILE%\.config\kinesis\env` on Windows) as `FISH_API_KEY=…`. Never print the key. The account needs API balance.
 - The default tone is `[warm, curious]`. Set storyboard `tone` to another direction tag or `""` for none.
 - `{cue}` names a visual cue at the next spoken word. A trailing cue uses the last word's end.
 - Put a cue at the **start** of the sentence it shows, never after it. A cue at the end of a sentence makes the picture change after the voice has moved on, and the audit flags the gap as `static`.
@@ -90,7 +91,7 @@ Give each chapter agent:
 Send fixes back to the same agent with `write` to `agent://<id>`. Keep its chapter context.
 The main agent applies narration changes, repeats the term gate, and reruns `tts`.
 After chapter agents finish, run the full render, audit, and storyboard.
-Use `--jobs N`, `--seg S`, or `KINESIS_JOBS` to limit compute workers.
+Use `--jobs N`, `--seg S`, or the `KINESIS_JOBS` environment variable to limit compute workers.
 
 ## Scene rules
 
@@ -117,7 +118,7 @@ Use local assets only. `init` copies KaTeX and its fonts into `work/runtime/kate
 | `final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]` | Voice, render, audit, and publish 1080p |
 
 Every command accepts `--out DIR` or a work directory in place of the slug.
-The output root is `--out DIR`, then `$KINESIS_OUT`, then `~/Videos/kinesis`.
+The output root is `--out DIR`, then `$KINESIS_OUT` (`$env:KINESIS_OUT` in PowerShell), then `~/Videos/kinesis` (`%USERPROFILE%\Videos\kinesis` on Windows).
 
 ```text
 <root>/<slug>/

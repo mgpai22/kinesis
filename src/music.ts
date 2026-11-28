@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { renameOverSync } from './fsx.ts';
 import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -287,7 +288,7 @@ export async function musicBed(work: string, seconds: number, plan: MusicPlan): 
     try {
       if ('file' in plan) await writeTrack(temp, plan.file, frames);
       else writeScore(temp, frames / RATE, plan.sections, plan.seed);
-      renameSync(temp, file);
+      renameOverSync(temp, file);
     } finally {
       rmSync(temp, { force: true });
     }
@@ -374,7 +375,7 @@ if (import.meta.main) {
     assert.equal(statSync(score).mtimeMs, modified);
     assert.match(score, /score-[0-9a-f]{16}\.wav$/);
     assert.equal(readFileSync(score).readUInt32LE(40), 10 * RATE * 4);
-    assert.deepEqual(readdirSync(join(directory, 'audio')), [score.split('/').at(-1)]);
+    assert.deepEqual(readdirSync(join(directory, 'audio')), [basename(score)]);
     assert.notEqual(await musicBed(directory, 10, { seed: 2, sections: calm(10) }), score);
     assert.notEqual(await musicBed(directory, 10, { seed: 1, sections: [{ mood: 'tense', seconds: 10 }] }), score);
     assert.notEqual(await musicBed(directory, 10, { seed: 1, sections: [{ mood: 'calm', seconds: 5 }, { mood: 'calm', seconds: 5 }] }), score);

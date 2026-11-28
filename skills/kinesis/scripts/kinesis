@@ -21,4 +21,6 @@ if [ "$n" -lt 1004004 ]; then
   echo 'kinesis: needs Bun >= 1.4.4 (https://bun.sh)' >&2
   exit 127
 fi
-exec "$bun" "$dir/kinesis.ts" "$@"
+# The current directory is the user's project, so it must not steer kinesis: --no-env-file skips its .env files
+# (KINESIS_DEPS there would pick the code kinesis loads) and --config=/dev/null its bunfig.toml (preload scripts).
+exec "$bun" --no-env-file --config=/dev/null "$dir/kinesis.ts" "$@"

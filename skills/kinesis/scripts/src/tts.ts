@@ -299,12 +299,14 @@ async function cachedTake(path: string, hash: string): Promise<{ take: Take; aud
 }
 
 // Replace audio/<id>.{wav,json,hash}. The new files go to unique temps first. The old hash, then the old json, are
-// renamed aside before the new wav lands; if the wav cannot land (on Windows a media player may hold it open), they
-// are renamed back and the old take stays whole. After the wav, the json and then the hash land. A crash at any
-// point leaves no hash or a hash matching its wav and json: a cache miss (re-voice), never a stale pairing.
+// renamed aside before the new wav lands; if the wav cannot land (on Windows a media player may hold it open), the
+// json and then the hash are renamed back and the old take stays whole. A backup that cannot be renamed back is kept,
+// and so is every backup after it (never a hash without its json), and the error names them. After the wav, the json
+// and then the hash land. A crash at any point leaves no hash or a hash matching its wav and json: a cache miss
+// (re-voice), never a stale pairing.
 // ponytail: no lock, so two tts processes voicing one chapter at once can interleave renames; add a lock file if that happens.
 async function commitTake(path: string, audio: Buffer, take: Take, hash: string, move = renameOver): Promise<void> {
-  const temp = `${path}.${randomUUID()}.tmp`, aside: string[] = [];
+  const temp = `${path}.${randomUUID()}.tmp`, aside: string[] = [], kept: string[] = [];
   try {
     await writeFile(`${temp}.wav`, audio);
     await writeFile(`${temp}.json`, takeJson(take));
@@ -318,12 +320,16 @@ async function commitTake(path: string, audio: Buffer, take: Take, hash: string,
       }
       await move(`${temp}.wav`, `${path}.wav`);
     } catch (error) {
-      // A restore that fails leaves the old wav without its hash or json: a cache miss.
-      for (const ext of aside) await move(`${temp}.${ext}.old`, `${path}.${ext}`).catch(() => {});
+      let restoreError: unknown;
+      for (const ext of aside) {
+        if (!restoreError) try { await move(`${temp}.${ext}.old`, `${path}.${ext}`); continue; } catch (e) { restoreError = e; }
+        kept.push(`${temp}.${ext}.old`);
+      }
+      if (kept.length) throw new Error(`Could not replace ${path}.wav (${String(error)}), then could not restore the old take (${String(restoreError)}). Kept ${kept.join(' and ')}: rename the .json.old backup to ${path}.json and the .hash.old backup to ${path}.hash, or rerun tts --force.`, { cause: error });
       throw error;
     }
     for (const ext of ['json', 'hash']) await move(`${temp}.${ext}`, `${path}.${ext}`);
-  } finally { for (const ext of ['wav', 'json', 'hash', 'json.old', 'hash.old']) await rm(`${temp}.${ext}`, { force: true }); }
+  } finally { for (const ext of ['wav', 'json', 'hash', 'json.old', 'hash.old']) if (!kept.includes(`${temp}.${ext}`)) await rm(`${temp}.${ext}`, { force: true }); }
 }
 
 // Write a unique temp beside dst and rename it over dst, so a symlink planted at dst is replaced, not followed.
@@ -612,6 +618,23 @@ if (import.meta.main) {
     }), /locked/);
     deepStrictEqual(await files(), before, lockedDst);
   }
+  // The wav and then the json restore fail: no hash is left (a cache miss), both backups are kept with the old bytes and
+  // named in the error, and renaming them back as the error says restores the old take.
+  let message = '';
+  await commitTake(at, Buffer.from('new wav'), fresh, 'new', async (src, dst) => {
+    if (dst === `${at}.wav` || dst === `${at}.json`) throw Object.assign(new Error('locked'), { code: 'EPERM' });
+    await renameOver(src, dst);
+  }).catch((error: Error) => { message = error.message; });
+  const left = await files(), backup = (ext: string) => Object.keys(left).find(name => name.endsWith(`.tmp.${ext}.old`))!;
+  deepStrictEqual(Object.keys(left).filter(name => !name.endsWith('.old')), ['c.wav']);
+  equal(left[backup('json')], before['c.json']);
+  equal(left[backup('hash')], before['c.hash']);
+  for (const ext of ['json', 'hash']) {
+    equal(message.includes(join(commits, backup(ext))), true, message);
+    await renameOver(join(commits, backup(ext)), `${at}.${ext}`);
+  }
+  equal(message.includes('locked'), true, message);
+  deepStrictEqual(await files(), before);
   await commitTake(at, Buffer.from('new wav'), fresh, 'new');
   deepStrictEqual(await files(), { 'c.hash': 'new\n', 'c.json': takeJson(fresh), 'c.wav': 'new wav' });
   await rm(work, { recursive: true });

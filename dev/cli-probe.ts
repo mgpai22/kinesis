@@ -1,5 +1,6 @@
 // Offline CLI checks on throwaway work dirs: symlinked fixed outputs and runtime dirs, caption display from the
-// current script, moved cues with and without failed-voice pointers, silent drafts, reserved chapter ids, music lint and own track.
+// current script, moved cues with and without failed-voice pointers, silent drafts, reserved chapter ids, music lint and own track,
+// quiz checks and the lesson page.
 // Needs ffmpeg and Playwright Chromium.
 // Usage: bun dev/cli-probe.ts
 import assert from 'node:assert/strict';
@@ -25,7 +26,7 @@ const fails = (r: SpawnSyncReturns<string>, msg: string, what: string) => {
   assert.match(r.stderr, new RegExp(msg), what);
 };
 
-function project(name: string, chapters: { id: string; narration: string; mood?: string }[], extra: Partial<Storyboard> = {}) {
+function project(name: string, chapters: { id: string; narration: string; mood?: string; quiz?: unknown }[], extra: Partial<Storyboard> = {}) {
   const work = path.join(root, name, 'work');
   ok(cli('init', work), 'init');
   const f = path.join(work, 'storyboard.json'), sb = JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard;
@@ -261,6 +262,44 @@ for (const enabled of [false, true]) {
   ok(cli('storyboard', work, '--jobs', '1'), 'storyboard');
   ok(cli('audit', work, '--jobs', '1'), 'audit');
   if (planted) replaced(victim, ...links);
+}
+// Quiz: a bad card stops every command; lesson needs a quiz and a render, then writes one page beside the video.
+{
+  const quiz = [
+    { kind: 'predict', pause: 'sub', prompt: 'What appears next?', answer: 'The subtitle fades in.', points: ['It fades'] },
+    { kind: 'apply', prompt: 'A longer title?', points: ['Same fade'] },
+    { kind: 'spot', prompt: 'Why a fade?', options: [{ text: 'To guide the eye', correct: true }, { text: 'It is </script> faster', why: 'Speed is unrelated.', replay: 'sub' }] },
+  ];
+  const off = { title: 'Probe', music: { enabled: false, volume: 0.42 } };
+  const bad = (name: string, card: object) => cli('brief', project(name, [{ id: 'c1', narration: 'One {sub} two three.', quiz: [card] }], off).work);
+  fails(bad('quiz-cue', { ...quiz[0], pause: 'nope' }), 'c1: quiz\\[0\\] pause "nope" is not a \\{cue\\}', 'unknown cue');
+  fails(bad('quiz-kind', { kind: 'recall', prompt: 'x' }), 'kind must be one of', 'unknown kind');
+  fails(bad('quiz-points', { kind: 'explain', prompt: 'Why?' }), 'explain needs them', 'explain without points');
+  fails(bad('quiz-spot', { kind: 'spot', prompt: 'x', options: [{ text: 'a', correct: true }, { text: 'b' }] }), 'needs a "why"', 'wrong option without why');
+  fails(cli('lesson', project('quiz-none', [{ id: 'c1', narration: 'One two.' }], off).work), 'no chapter has a "quiz"', 'lesson without quiz');
+  const { work, sb } = project('lesson', [{ id: 'c1', narration: 'One {sub} two three.', quiz }, { id: 'c2', narration: 'Four five.' }], off);
+  for (const c of sb.chapters) take(work, sb, c.id, c.narration as string, []);
+  fails(cli('lesson', work), 'no render', 'lesson before render');
+  ok(cli('render', work, '--res', '320x180', '--fps', '10'), 'render for lesson');
+  const page = path.join(work, '..', 'Probe - quiz.html'), victim = path.join(root, 'victim-quiz.txt');
+  const planted = plant(victim, page);
+  const run = cli('lesson', work);
+  ok(run, 'lesson');
+  if (planted) replaced(victim, page);
+  assert.equal(run.stdout.trim().split('\n').at(-1), path.resolve(page));
+  const html = fs.readFileSync(page, 'utf8'), data = JSON.parse(html.match(/<script type="application\/json" id="data">(.*?)<\/script>/s)![1]!);
+  const [c1, c2] = data.chapters;
+  assert.deepEqual(c1.cards.map((q: { id: string }) => q.id), ['predict-1', 'apply-1', 'spot-1']);
+  assert.match(c1.cards[0].still, /^data:image\/jpeg;base64,/);
+  assert.deepEqual(c1.cards[0].replay, { cue: 'sub', a: 0.7, b: 2.8 }, 'a replay runs from its cue to the chapter end');
+  assert.deepEqual(c1.cards[1].replay, { a: 0, b: 2.8 }, 'no replay is the whole chapter');
+  assert.deepEqual(c1.cards[2].options[1].replay, { cue: 'sub', a: 0.7, b: 2.8 });
+  assert.deepEqual([c2.a, c2.cards], [2.8, []]);
+  assert.ok(!/https?:\/\//.test(html.replace(/data:image[^"]*/g, '')), 'the page loads nothing from the network');
+  const f = path.join(work, 'storyboard.json'), moved = JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard;
+  moved.chapters[1]!.hold = 2;
+  fs.writeFileSync(f, JSON.stringify(moved));
+  fails(cli('lesson', work), 'changed since the draft render', 'lesson after a timing change');
 }
 fs.rmSync(root, { recursive: true, force: true });
 console.log('cli-probe ok');

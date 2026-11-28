@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{TITLE}} · quiz</title>
+<style>
+/* Same variable names as runtime/base.css; surfaces follow YouTube's dark theme, --c2..--c4 keep the runtime's meaning. */
+:root {
+  --bg: #0f0f0f; --panel: #212121; --panel-2: #272727; --line: #3f3f3f;
+  --ink: #f1f1f1; --ink-2: #aaaaaa; --accent: #3ea6ff; --chip: #263850;
+  --c2: #5fd4b4; --c3: #ffc861; --c4: #ff7a8a;
+  --font: Roboto, 'Segoe UI', system-ui, Arial, sans-serif;
+}
+* { box-sizing: border-box; }
+html { color-scheme: dark; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--font); }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 16px 24px; border-bottom: 1px solid var(--line); }
+header h1 { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.3; }
+header .sub { color: var(--ink-2); font-size: 13px; }
+header .grow { flex: 1 1 260px; min-width: 0; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 24px; max-width: 1280px; margin: 0 auto; padding: 24px; }
+@media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); padding: 16px; } header { padding: 12px 16px; } }
+.card, aside { background: var(--panel); border-radius: 12px; padding: 20px; }
+aside { padding: 8px; align-self: start; }
+aside h2 { margin: 8px 12px; font-size: 16px; font-weight: 600; }
+h2.prompt { margin: 12px 0; font-size: 20px; font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
+.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13px; }
+.kind { background: var(--panel-2); color: var(--ink); border-radius: 8px; padding: 2px 10px; font-weight: 500; }
+.ts { display: inline-block; background: var(--chip); color: var(--accent); border-radius: 4px; padding: 1px 6px; font-size: 12px; font-weight: 500;
+  text-decoration: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ts:hover { text-decoration: underline; }
+img.still { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; background: #000; margin-top: 12px; }
+textarea { display: block; width: 100%; min-height: 96px; resize: vertical; background: var(--bg); color: var(--ink); font: inherit;
+  border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+textarea:focus-visible, button:focus-visible, .ts:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button { font: inherit; font-weight: 500; color: var(--ink); background: rgba(255, 255, 255, .1); border: 0; border-radius: 18px; padding: 8px 16px; cursor: pointer; }
+button:hover { background: rgba(255, 255, 255, .2); }
+button.primary { background: var(--ink); color: var(--bg); }
+button.primary:hover { background: #d9d9d9; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
+.reveal { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.reveal h3, .label { margin: 0 0 6px; font-size: 13px; font-weight: 500; color: var(--ink-2); }
+.reveal p { margin: 0 0 12px; overflow-wrap: anywhere; }
+.points { list-style: none; margin: 0 0 12px; padding: 0; }
+.points label { display: flex; gap: 10px; padding: 6px 0; cursor: pointer; }
+.points input { flex: none; width: 18px; height: 18px; margin-top: 2px; accent-color: var(--accent); }
+.grade.suggested { box-shadow: inset 0 0 0 2px var(--accent); }
+.opt { display: block; width: 100%; text-align: left; border-radius: 12px; padding: 12px 16px; margin-top: 8px; background: var(--panel-2); font-weight: 400; }
+.opt[disabled] { cursor: default; color: var(--ink); }
+.opt[disabled]:hover { background: var(--panel-2); }
+.opt.right { box-shadow: inset 0 0 0 2px var(--c2); }
+.opt.wrong { box-shadow: inset 0 0 0 2px var(--c4); }
+.opt .why { display: block; margin-top: 6px; color: var(--ink-2); font-size: 13px; }
+.opt .tag { font-size: 12px; font-weight: 500; margin-left: 8px; }
+.right .tag { color: var(--c2); } .wrong .tag { color: var(--c4); }
+details.ask { margin-top: 20px; color: var(--ink-2); }
+details.ask summary { cursor: pointer; width: fit-content; border-radius: 4px; }
+details.ask textarea { margin-top: 8px; min-height: 64px; }
+.row { display: flex; gap: 12px; align-items: flex-start; width: 100%; padding: 8px 12px; border-radius: 8px; }
+.row.on { background: var(--panel-2); }
+.row .n { flex: none; width: 20px; color: var(--ink-2); font-size: 12px; padding-top: 3px; text-align: center; }
+.row .body { flex: 1; min-width: 0; }
+.row button { display: block; padding: 0; background: none; border-radius: 4px; text-align: left; font-weight: 500; overflow-wrap: anywhere; }
+.row button:hover { background: none; color: var(--accent); }
+.row .st { color: var(--ink-2); font-size: 12px; margin: 2px 0 4px; }
+.row .st.due { color: var(--c3); }
+#fb { display: none; max-width: 1280px; margin: 24px auto 0; padding: 0 24px; }
+#fb.open { display: block; }
+#fb textarea { min-height: 240px; font: 13px/1.5 ui-monospace, Consolas, monospace; }
+.note { color: var(--ink-2); font-size: 13px; }
+</style></head>
+<body>
+<header>
+  <div class="grow"><h1 id="title"></h1><div class="sub" id="sub"></div></div>
+  <button class="primary" id="copy">Copy feedback for Claude</button>
+</header>
+<section id="fb"><div class="card"><div class="label" id="fbmsg"></div><textarea id="fbtext" readonly></textarea></div></section>
+<main><section class="card" id="card"></section><aside><h2>Chapters</h2><div id="rows"></div></aside></main>
+<script type="application/json" id="data">{{DATA}}</script>
+<script>
+const D = JSON.parse(document.getElementById('data').textContent);
+const KEY = 'kinesis:quiz:' + D.slug, DAY = 864e5;
+const KINDS = { predict: 'Predict', explain: 'Explain why', apply: 'Apply it', spot: 'Spot the misconception' };
+const GRADES = { again: 'Missed it', hard: 'Partly', good: 'Got it' };
+const ideas = D.chapters.filter(c => c.cards.length);
+
+// Progress lives in localStorage when the browser allows it; the page works the same without it.
+let S = { ideas: {}, cards: {} };
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.ideas && s.cards) S = s; } catch {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
+
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) { if (k === 'on') for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn); else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v); }
+  e.append(...kids.flat().filter(k => k != null && k !== false));
+  return e;
+}
+const clock = s => { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const span = r => clock(r.a) + '–' + clock(r.b);
+// A YouTube-style timestamp. It opens the video file published next to this page at that moment.
+const chip = (r, text) => h('a', { class: 'ts', target: '_blank', rel: 'noopener', title: 'Open the video at ' + clock(r.a) + (r.cue ? ' (cue {' + r.cue + '})' : ''),
+  href: D.video.split('/').map(encodeURIComponent).join('/') + '#t=' + Math.floor(r.a) + ',' + Math.ceil(r.b) }, text || span(r));
+const idea = id => S.ideas[id] || { ivl: 0, ease: 2.5, reps: 0, turn: 0, due: 0 };
+const isDue = c => idea(c.id).due <= Date.now();
+const turnOf = c => c.cards[idea(c.id).turn % c.cards.length];
+const rec = (c, q) => S.cards[c.id + '/' + q.id] ||= { grades: [] };
+const away = ms => ms < 36e5 ? Math.max(1, Math.round(ms / 6e4)) + ' min' : ms < DAY ? Math.round(ms / 36e5) + ' h' : Math.round(ms / DAY) + ' d';
+
+// SM-2 with three grades, kept per idea (chapter). Each review moves to the idea's next card.
+function schedule(c, q, g) {
+  const s = S.ideas[c.id] = idea(c.id), r = rec(c, q);
+  if (g === 'again') { s.reps = 0; s.ivl = 0; s.ease = Math.max(1.3, s.ease - 0.2); s.due = Date.now() + 10 * 6e4; }
+  else {
+    if (g === 'hard') { s.ivl = Math.max(1, s.ivl * 1.2); s.ease = Math.max(1.3, s.ease - 0.15); }
+    else s.ivl = s.reps === 0 ? 1 : s.reps === 1 ? 3 : s.ivl * s.ease;
+    s.reps++; s.due = Date.now() + s.ivl * DAY;
+  }
+  s.turn++;
+  r.grades.push(g); r.at = new Date().toISOString();
+  save();
+}
+
+let current = ideas.find(isDue) || null;
+function next() { current = ideas.find(isDue) || null; render(); }
+
+function askBox(c, q) {
+  const r = S.cards[c.id + '/' + q.id];
+  const box = h('textarea', { 'aria-label': 'Your question about this card', placeholder: 'What is unclear? It goes into the feedback you copy.',
+    on: { input: e => { rec(c, q).ask = e.target.value; save(); } } });
+  box.value = r?.ask || '';
+  return h('details', { class: 'ask', open: !!r?.ask }, h('summary', null, 'I don’t get this…'), box);
+}
+
+function renderCard() {
+  const el = document.getElementById('card');
+  el.replaceChildren();
+  if (!ideas.length) { el.append(h('p', { class: 'note' }, 'This video has no quiz cards.')); return; }
+  if (!current) {
+    const soon = ideas.reduce((a, b) => idea(a.id).due <= idea(b.id).due ? a : b);
+    el.append(h('h2', { class: 'prompt' }, 'You’re caught up.'),
+      h('p', { class: 'note' }, 'Next review: “' + soon.title + '” in ' + away(idea(soon.id).due - Date.now()) + '. Pick a chapter to practise early.'));
+    return;
+  }
+  const c = current, q = turnOf(c);
+  el.append(h('div', { class: 'meta' }, h('span', { class: 'kind' }, KINDS[q.kind]), h('span', null, c.title), chip(c)));
+  if (q.still) el.append(h('img', { class: 'still', src: q.still, alt: 'The scene just before ' + clock(q.replay.a) }));
+  el.append(h('h2', { class: 'prompt' }, q.prompt));
+  const after = h('div', { class: 'reveal' });
+
+  if (q.kind === 'spot') {
+    const opts = q.options.map(o => h('button', { class: 'opt', on: { click: () => {
+      const r = rec(c, q);
+      r.picked = o.text; r.pickedWhy = o.correct ? '' : o.why; r.pickedCue = o.replay?.cue || '';
+      opts.forEach((b, i) => {
+        const x = q.options[i];
+        b.disabled = true;
+        if (x.correct || x === o) b.classList.add(x.correct ? 'right' : 'wrong');
+        if (x.correct) b.append(h('span', { class: 'tag' }, 'Correct'));
+        else if (x === o) b.append(h('span', { class: 'tag' }, 'Your pick'));
+        if (x.why) b.append(h('span', { class: 'why' }, x.why));
+      });
+      schedule(c, q, o.correct ? 'good' : 'again');
+      after.append(h('div', { class: 'meta' }, 'Watch it again:', chip(o.replay || q.replay)),
+        h('div', { class: 'actions' }, h('button', { class: 'primary', on: { click: next } }, 'Next')));
+      el.insertBefore(after, el.querySelector('.ask'));
+      renderRows();
+    } } }, o.text));
+    el.append(...opts);
+  } else {
+    const answer = h('textarea', { 'aria-label': 'Your answer', placeholder: q.kind === 'predict' ? 'What happens next? Commit to a guess before you look.' : 'Reason it out in your own words before you look.' });
+    const reveal = h('button', { class: 'primary', on: { click: () => {
+      const r = rec(c, q), points = q.points || [];
+      r.answer = answer.value.trim(); r.missed = points.slice();
+      answer.readOnly = true; reveal.remove();
+      const buttons = Object.entries(GRADES).map(([g, text]) => h('button', { class: 'grade', 'data-g': g, on: { click: () => { schedule(c, q, g); next(); } } }, text));
+      const suggest = () => {
+        const hit = points.length - r.missed.length, g = !points.length ? '' : hit === points.length ? 'good' : hit * 2 >= points.length ? 'hard' : 'again';
+        buttons.forEach(b => b.classList.toggle('suggested', b.dataset.g === g));
+      };
+      if (q.answer) after.append(h('h3', null, q.kind === 'predict' ? 'What happens' : 'One good answer'), h('p', null, q.answer));
+      if (points.length) after.append(h('h3', null, 'Tick what your answer covered'), h('ul', { class: 'points' }, points.map(p =>
+        h('li', null, h('label', null, h('input', { type: 'checkbox', on: { change: e => { r.missed = r.missed.filter(x => x !== p); if (!e.target.checked) r.missed.push(p); save(); suggest(); } } }), h('span', null, p))))));
+      after.append(h('div', { class: 'meta' }, q.kind === 'predict' ? 'Watch the reveal:' : 'Watch it again:', chip(q.replay)),
+        h('h3', { style: 'margin-top:16px' }, 'How did you do?'), h('div', { class: 'actions', style: 'margin-top:0' }, buttons));
+      el.insertBefore(after, el.querySelector('.ask'));
+      suggest(); save();
+    } } }, 'Reveal');
+    el.append(answer, h('div', { class: 'actions' }, reveal));
+  }
+  el.append(askBox(c, q));
+}
+
+function renderRows() {
+  document.getElementById('rows').replaceChildren(...D.chapters.map((c, i) => {
+    const s = idea(c.id), n = c.cards.length;
+    const st = !n ? 'No quiz' : (n === 1 ? '1 card' : n + ' cards') + ' · ' + (!S.ideas[c.id] ? 'new' : isDue(c) ? 'due now' : 'next in ' + away(s.due - Date.now()));
+    return h('div', { class: 'row' + (c === current ? ' on' : '') }, h('span', { class: 'n' }, String(i + 1)), h('div', { class: 'body' },
+      n ? h('button', { 'aria-current': c === current ? 'true' : false, on: { click: () => { current = c; render(); } } }, c.title) : h('div', null, c.title),
+      h('div', { class: 'st' + (n && isDue(c) ? ' due' : '') }, st), chip(c, clock(c.a))));
+  }));
+  const due = ideas.filter(isDue).length;
+  document.getElementById('sub').textContent = ideas.length + (ideas.length === 1 ? ' idea' : ' ideas') + ' · ' + (due ? due + ' due now' : 'nothing due');
+}
+function render() { renderCard(); renderRows(); }
+
+// Plain markdown for the authoring agent: chapter ids and cue names say where in storyboard.json to act.
+function feedback() {
+  const word = { again: 'missed', hard: 'partly', good: 'got it' };
+  let out = '', weak = [];
+  for (const c of ideas) {
+    let part = '';
+    for (const q of c.cards) {
+      const r = S.cards[c.id + '/' + q.id];
+      if (!r || !(r.grades.length || r.ask)) continue;
+      const say = g => q.kind === 'spot' ? (g === 'good' ? 'correct' : 'wrong') : word[g];
+      const last = r.grades.at(-1), cues = [q.pause && 'pause {' + q.pause + '}', q.replay.cue && 'replay {' + q.replay.cue + '}'].filter(Boolean).join(', ');
+      if (last === 'again' || last === 'hard' || r.ask) weak.push(c.id + '/' + q.id);
+      part += '\n### card ' + q.id + ' (' + q.kind + ')\n- prompt: ' + q.prompt + '\n- video: ' + span(q.replay) + (cues ? ' · cues: ' + cues : '') + '\n';
+      if (r.grades.length) part += '- ' + (q.kind === 'spot' ? 'result: ' : 'self-grade: ') + say(last) + (r.grades.length > 1 ? ' (history: ' + r.grades.map(say).join(', ') + ')' : '') + '\n';
+      if (q.kind === 'spot' && r.picked) part += '- picked: ' + r.picked + (r.pickedWhy ? ' (wrong)\n- misconception: ' + r.pickedWhy + (r.pickedCue ? ' · replay {' + r.pickedCue + '}' : '') : ' (correct)') + '\n';
+      if (q.kind !== 'spot' && r.grades.length) part += '- learner answer: ' + (r.answer || '(left blank)') + '\n' + (r.missed || []).map(p => '- missed point: ' + p + '\n').join('');
+      if (r.ask) part += '- QUESTION: ' + r.ask + '\n';
+    }
+    if (part) out += '\n## chapter ' + c.id + ' · ' + c.title + ' (' + span(c) + ')\n' + part;
+  }
+  if (!out) return '';
+  return '# Quiz feedback: ' + D.title + '\nslug: ' + D.slug + '\n\nThis is a learner’s result from the kinesis quiz page. Chapter ids and {cue} names refer to storyboard.json. '
+    + 'For each weak card, fix that chapter of the video or write a supplemental note; answer every QUESTION.\n\n'
+    + 'Needs attention: ' + (weak.join(', ') || 'none') + '\n' + out;
+}
+document.getElementById('copy').addEventListener('click', async () => {
+  const text = feedback(), box = document.getElementById('fbtext'), msg = document.getElementById('fbmsg');
+  document.getElementById('fb').classList.add('open');
+  box.value = text || 'Nothing to send yet. Answer a card or ask a question first.';
+  if (!text) { msg.textContent = 'No feedback yet'; return; }
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch { box.select(); try { ok = document.execCommand('copy'); } catch {} }
+  msg.textContent = ok ? 'Copied. Paste it into Claude Code.' : 'Could not reach the clipboard. Select this text, copy it, and paste it into Claude Code.';
+  if (!ok) box.select();
+});
+document.getElementById('title').textContent = D.title;
+render();
+</script>
+</body></html>

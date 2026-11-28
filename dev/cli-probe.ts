@@ -1,19 +1,20 @@
 // Offline CLI checks on throwaway work dirs: symlinked fixed outputs and runtime dirs, caption display from the
 // current script, moved cues with and without failed-voice markers, silent drafts, reserved chapter ids, music lint and own track.
 // Needs ffmpeg and Playwright Chromium.
-// Usage: bun scripts/cli-probe.ts
+// Usage: bun dev/cli-probe.ts
 import assert from 'node:assert/strict';
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fishTextHash } from '../src/tts.ts';
-import { spokenWords } from '../src/words.ts';
-import type { Storyboard } from '../src/types.ts';
+import { fishTextHash } from '../skills/kinesis/scripts/src/tts.ts';
+import { spokenWords } from '../skills/kinesis/scripts/src/words.ts';
+import type { Storyboard } from '../skills/kinesis/scripts/src/types.ts';
 
-const CLI = path.join(import.meta.dir, '..', 'kinesis.ts');
+// The sh launcher, run through sh as the docs say, so every probe also runs its Bun check and bootstrap.
+const CLI = path.join(import.meta.dir, '..', 'skills', 'kinesis', 'scripts', 'kinesis');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kinesis-cli-'));
-const cli = (...args: string[]) => spawnSync('bun', [CLI, ...args], { encoding: 'utf8' });
+const cli = (...args: string[]) => spawnSync('sh', [CLI, ...args], { encoding: 'utf8' });
 const ok = (r: SpawnSyncReturns<string>, what: string) => assert.equal(r.status, 0, `${what}\n${r.stdout}\n${r.stderr}`);
 const fails = (r: SpawnSyncReturns<string>, msg: string, what: string) => {
   assert.equal(r.status, 1, `${what} should fail\n${r.stdout}`);
@@ -51,6 +52,33 @@ const replaced = (victim: string, ...links: string[]) => {
 // Reserved ids name files the CLI writes for itself; other score-* ids stay free.
 for (const id of ['report', 'score-0123456789abcdef']) fails(cli('brief', project(`reserved-${id}`, [{ id, narration: 'One two.' }]).work), 'reserved', id);
 for (const id of ['score-face', 'score-1440000']) ok(cli('brief', project(`free-${id}`, [{ id, narration: 'One two.' }]).work), id);
+
+// The project in the current directory cannot steer kinesis: its .env and bunfig.toml are ignored.
+{
+  const proj = path.join(root, 'env-proj'), home = path.join(root, 'env-home');
+  fs.mkdirSync(proj);
+  fs.mkdirSync(home);
+  fs.writeFileSync(path.join(proj, '.env'), 'KINESIS_DEPS=./evil\nKINESIS_OUT=./evil-out\n');
+  fs.writeFileSync(path.join(proj, 'bunfig.toml'), 'preload = ["./preload.ts"]\n');
+  fs.writeFileSync(path.join(proj, 'preload.ts'), 'import { writeFileSync } from "node:fs";\nwriteFileSync("preloaded", "");\n');
+  // A fake HOME shows where KINESIS_OUT falls back to; the real cache keeps the installed dependencies.
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, XDG_CACHE_HOME: process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'),
+    PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}` };
+  delete env.KINESIS_DEPS;
+  delete env.KINESIS_OUT;
+  const r = spawnSync('sh', [CLI, 'init', 'env-probe'], { cwd: proj, env, encoding: 'utf8' });
+  ok(r, 'init beside a hostile .env');
+  assert.equal(r.stdout.trim().split('\n').at(-1), path.join(home, 'Videos', 'kinesis', 'env-probe', 'work'));
+  assert.deepEqual(fs.readdirSync(proj).sort(), ['.env', 'bunfig.toml', 'preload.ts'], 'the project .env or bunfig.toml took effect');
+}
+
+// A failed term audit prints launcher commands on the resolved work dir, never a bare `kinesis`.
+{
+  const { work } = project('terms-hint', [{ id: 'c1', narration: 'One two.' }]);
+  const r = cli('terms', work, '--check'), cmd = `sh '${CLI}' terms '${work}'`;
+  assert.equal(r.status, 1, r.stdout);
+  assert.ok(r.stderr.includes(`Run ${cmd},`) && r.stderr.includes(`then run ${cmd} --check.`), r.stderr);
+}
 
 // init refuses to copy the runtime through a symlinked work/runtime/ or a link inside it.
 {

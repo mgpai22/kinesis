@@ -1,0 +1,24 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "kinesis",
+  "displayName": "Kinesis",
+  "version": "0.2.0",
+  "description": "Make narrated explainer videos: storyboard, Fish Audio narration with word-level cues, HTML scenes rendered by Playwright, and ffmpeg stitching with captions and music.",
+  "author": {
+    "name": "mgpai22"
+  },
+  "homepage": "https://github.com/mgpai22/kinesis",
+  "repository": "https://github.com/mgpai22/kinesis",
+  "license": "MIT",
+  "keywords": [
+    "video",
+    "explainer",
+    "animation",
+    "narration",
+    "teaching"
+  ],
+  "suggestedPrompts": [
+    "Make an explainer video of how KV caching works",
+    "Animate how a hash map handles collisions"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "name": "kinesis",
+  "owner": { "name": "mgpai22" },
+  "plugins": [
+    {
+      "name": "kinesis",
+      "source": "./",
+      "description": "Make narrated explainer videos from a storyboard, HTML scenes, Fish Audio narration and ffmpeg."
+    }
+  ]
+}

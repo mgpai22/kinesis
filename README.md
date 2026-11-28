@@ -1,42 +1,156 @@
 # kinesis
 
-An OMP skill that turns a concept into a narrated, captioned, 3Blue1Brown-style explainer video. The agent writes a storyboard and one HTML scene per chapter. kinesis voices the narration with Fish Audio, renders the scenes in headless Chromium, mixes in a music bed, checks motion and voice, and publishes a 1080p MP4 with chapters.
+An agent skill that turns a concept into a narrated, captioned, 3Blue1Brown-style explainer video. The agent writes a storyboard and one HTML scene per chapter. kinesis voices the narration with Fish Audio, renders the scenes in headless Chromium, mixes in a music bed, checks motion and voice, and publishes a 1080p MP4 with chapters.
+
+## Demo
+
+[Watch "How KV caching works"](docs/demo.mp4) (80 s, made with kinesis).
 
 ![Chapter 1: slow start, fast rest](docs/images/hook.jpg)
 ![Chapter 2: summaries are made once and kept](docs/images/remember.jpg)
 ![Chapter 3: the cache fills in one go](docs/images/cost.jpg)
 
-## Prerequisites
-
-- Linux or macOS.
-- [Bun](https://bun.sh) 1.4.4 or later.
-- `ffmpeg` and `ffprobe` on `PATH`, built with libass.
-- A [Fish Audio](https://fish.audio/app/developers) API key with API balance. App credits do not pay for the API.
-
-## Install (for agents)
-
-Run these steps in order. Do not print the API key.
+## Install
 
 ```sh
-git clone git@github.com:mgpai22/kinesis.git ~/dev/kinesis
-cd ~/dev/kinesis
-bun install
-bunx playwright install chromium-headless-shell
-bun run install-skill            # copies skill/ to ~/.omp/agent/skills/kinesis/
+npx skills add mgpai22/kinesis -g
+```
+
+This puts the skill in `~/.agents/skills/kinesis` and symlinks it into `~/.claude/skills`. If you pick one agent, it may copy the skill straight into that agent's folder instead. `npx skills` needs Node 22.20 or later. The repo is private, so the installer uses your git or `gh` credentials.
+
+Or tell your agent: `Install this skill for me: https://github.com/mgpai22/kinesis`
+
+Pick one route per agent. Two routes give the agent the skill twice.
+
+<details><summary>Claude Code</summary>
+
+```text
+/plugin marketplace add mgpai22/kinesis
+/plugin install kinesis@kinesis
+```
+
+The plugin's skill is `/kinesis:kinesis`.
+</details>
+
+<details><summary>Codex</summary>
+
+```sh
+codex plugin marketplace add mgpai22/kinesis
+codex plugin add kinesis@kinesis
+```
+
+Or in Codex: `$skill-installer` with repo `mgpai22/kinesis` and path `skills/kinesis`.
+</details>
+
+<details><summary>Cursor</summary>
+
+Use `npx skills add mgpai22/kinesis -g`. Cursor plugins need a `.cursor-plugin` marketplace, which this repo does not ship.
+</details>
+
+<details><summary>Grok Build</summary>
+
+```sh
+grok plugin install mgpai22/kinesis --trust
+```
+
+Or `npx skills add mgpai22/kinesis -g -a grok`. Grok Bot, the Slack teammate app, is not a coding agent and cannot run this skill. Grok Build, the `grok` CLI, can.
+</details>
+
+<details><summary>OpenBot</summary>
+
+OpenBot reads `~/.agents/skills`. Use `npx skills add mgpai22/kinesis -g`.
+</details>
+
+<details><summary>OMP</summary>
+
+OMP reads `~/.agents/skills`, so `npx skills add mgpai22/kinesis -g` works. Or in OMP: `/marketplace add mgpai22/kinesis`, then `/marketplace install kinesis@kinesis`.
+
+Upgrading from 0.1.0: first move the old copy out of `~/.omp/agent/skills/kinesis` (and any profile copy such as `~/.omp/profiles/<name>/agent/skills/kinesis`). OMP prefers that copy, and it calls a CLI path that no longer exists.
+</details>
+
+<details><summary>Antigravity (CLI <code>agy</code>, App, IDE)</summary>
+
+```sh
+agy plugin install https://github.com/mgpai22/kinesis
+```
+
+This puts the plugin in `~/.gemini/config/plugins/kinesis`. The CLI and the App read that folder.
+
+For the IDE, or to install only the skill: `npx skills add mgpai22/kinesis -g -a antigravity`. It copies the skill to `~/.gemini/config/skills/kinesis`, the global skill folder of the CLI, the App and the IDE. The App and the IDE do not read `~/.agents/skills`. `agy` 1.5.16 and later does, so a plain `npx skills add mgpai22/kinesis -g` covers the CLI only.
+</details>
+
+<details><summary>Gemini CLI</summary>
+
+Gemini CLI reads `~/.agents/skills` (from its docs; not tested here). Use `npx skills add mgpai22/kinesis -g`, or:
+
+```sh
+gemini skills install https://github.com/mgpai22/kinesis --path skills/kinesis
+```
+</details>
+
+<details><summary>GitHub Copilot</summary>
+
+```sh
+gh skill install mgpai22/kinesis kinesis
+```
+</details>
+
+<details><summary>OpenCode</summary>
+
+OpenCode reads `~/.agents/skills` and `~/.claude/skills`. Use `npx skills add mgpai22/kinesis -g`.
+</details>
+
+<details><summary>Manual</summary>
+
+```sh
+git clone https://github.com/mgpai22/kinesis.git ~/src/kinesis
+mkdir -p ~/.agents/skills ~/.claude/skills
+ln -s ~/src/kinesis/skills/kinesis ~/.agents/skills/kinesis
+ln -s ~/src/kinesis/skills/kinesis ~/.claude/skills/kinesis
+```
+</details>
+
+## Requirements
+
+| Needs | For |
+|---|---|
+| Linux or macOS | rendering and audio tools |
+| [Bun](https://bun.sh) 1.4.4 or later | the CLI |
+| `ffmpeg` and `ffprobe` on `PATH`, built with libass | encoding, mixing, burned-in captions |
+| Chromium headless shell (`doctor --install` downloads it) | rendering scenes |
+| A [Fish Audio](https://fish.audio/app/developers) API key with API balance | narration and voice checks. App credits do not pay for the API. |
+| Network on first run | package install, Chromium download, Fish Audio |
+
+## First run
+
+Store the Fish key once. Do not print it.
+
+```sh
 mkdir -p ~/.config/kinesis
 printf 'FISH_API_KEY=%s\n' "$FISH_API_KEY" > ~/.config/kinesis/env
 chmod 600 ~/.config/kinesis/env
 ```
 
-CAUTION: `install-skill` replaces the files in `~/.omp/agent/skills/kinesis/`. It writes the clone path into the installed `SKILL.md`, so any clone location works. Run it again after you pull.
+Then check the setup. `<skill>` is the installed skill folder, for example `~/.agents/skills/kinesis`.
 
-Check the install with `bun run typecheck` and `bun kinesis.ts help`.
+```sh
+sh <skill>/scripts/kinesis doctor            # one ok/FAIL line per check, with fix commands
+sh <skill>/scripts/kinesis doctor --install  # also downloads the Chromium headless shell
+```
 
-## Use
+Run the launcher through `sh`: some installers (`gh skill`, Codex `$skill-installer`) copy it without its execute bit. The first command installs the CLI's packages into `~/.cache/kinesis/deps` (or `$XDG_CACHE_HOME/kinesis/deps`, or `$KINESIS_DEPS`), so the skill folder can stay read-only.
 
-In OMP: `/kinesis how KV caching works`, or ask for an explainer video of a concept. Add `--plain` for system diagrams.
+## Usage
 
-The skill runs this pipeline:
+Ask your agent:
+
+```text
+Make an explainer video of how KV caching works.
+```
+
+Or type `/kinesis how KV caching works` where your agent supports slash commands (`/kinesis:kinesis` for the Claude Code plugin). Ask for `--plain` for diagrams of systems or agents. Output goes to `~/Videos/kinesis/<slug>/<Title>.mp4` (or `--out DIR`, or `$KINESIS_OUT`).
+
+## How it works
 
 ```text
 init → storyboard.json → terms (term audit gate) → scaffold → scenes → tts → render + audit → final
@@ -45,15 +159,15 @@ init → storyboard.json → terms (term audit gate) → scaffold → scenes →
 - **Term audit:** a fresh subagent lists every new term. `tts` refuses to run under 150 spoken words per term or with more than 3 proper nouns.
 - **Voice:** Fish `s2.1-pro`, voice `1892a009ee39412b9eb6f6c9fc3b735a`. `{cue}` marks the word an animation starts on. Each take is transcribed and voiced again once if it differs from the script.
 - **Audit:** flags static stretches, jumps, missed cues, caption overlap, and scene errors.
-- **Music:** a piano and pad score made for each video, ducked under the voice.
+- **Chapters:** with more than four chapters, the agent gives each chapter to its own subagent. [harnesses.md](skills/kinesis/references/harnesses.md) maps this to each agent.
 
 ![Motion audit](docs/images/audit.jpg)
 
-Output goes to `~/Videos/kinesis/<slug>/<Title>.mp4` (or `--out DIR`, or `$KINESIS_OUT`).
+Details: [SKILL.md](skills/kinesis/SKILL.md) (workflow, markup, commands), [teaching.md](skills/kinesis/references/teaching.md), [scenes.md](skills/kinesis/references/scenes.md), [3blue.md](skills/kinesis/references/3blue.md).
 
 ## Music
 
-Set these in `storyboard.json`:
+A piano and pad score made for each video, ducked under the voice. Set these in `storyboard.json`:
 
 | Field | Default | Effect |
 |---|---|---|
@@ -76,9 +190,39 @@ Set these in `storyboard.json`:
 "chapters": [{ "id": "01-hook", "mood": "curious" }, { "id": "02-how", "mood": "calm" }, { "id": "03-cost", "mood": "tense" }]
 ```
 
-## Docs
+## Updating
 
-- [skill/SKILL.md](skill/SKILL.md): workflow, narration markup, and every command.
-- [skill/references/teaching.md](skill/references/teaching.md): the 13 teaching rules and the term audit.
-- [skill/references/scenes.md](skill/references/scenes.md): the scene runtime API.
-- [skill/references/3blue.md](skill/references/3blue.md): the default math style.
+- `npx skills`: `npx skills update`.
+- GitHub CLI: `gh skill update kinesis`.
+- Plugins (Claude Code, Codex, Grok Build, OMP): update the marketplace. Plugins update only when the version in `.claude-plugin/plugin.json` changes.
+- Codex `$skill-installer`: it will not overwrite, so remove `~/.codex/skills/kinesis` first, then install again.
+- Antigravity plugin: `agy plugin uninstall kinesis`, then install again.
+- Gemini CLI: `gemini skills uninstall kinesis`, then install again.
+- Manual: `git pull` in the clone.
+
+The CLI installs a fresh package set in its cache by itself when `package.json` or `bun.lock` changes.
+
+## Development
+
+```text
+skills/kinesis/            the skill; the only folder installers copy
+  SKILL.md, references/
+  scripts/kinesis          launcher; scripts/kinesis.ts is the CLI
+dev/                       probes and checks, not shipped
+docs/                      README images and demo, not shipped
+.claude-plugin/            plugin and marketplace manifests
+.antigravity-plugin/       Antigravity plugin manifest
+```
+
+Before you commit:
+
+```sh
+bun dev/check-skill.ts
+cd skills/kinesis/scripts && bun install && bunx tsc --noEmit   # local node_modules for types only; the CLI uses its cache
+```
+
+Contributor rules are in [AGENTS.md](AGENTS.md). Changes are in [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+[MIT](LICENSE)

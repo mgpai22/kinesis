@@ -1,0 +1,26 @@
+#!/bin/sh
+# kinesis launcher: finds its real folder (through symlinks), checks Bun, runs kinesis.ts.
+self=$0
+while [ -h "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+dir=$(cd -P "$(dirname "$self")" && pwd) || exit 1
+
+bun=$(command -v bun 2>/dev/null) || bun=$HOME/.bun/bin/bun
+v=$("$bun" --version 2>/dev/null) || v=
+major=${v%%.*}; rest=${v#*.}; minor=${rest%%.*}; patch=${rest#*.}; patch=${patch%%[!0-9]*}
+case $major$minor$patch in
+  '' | *[!0-9]*) n=0 ;;
+  *) n=$((major * 1000000 + minor * 1000 + patch)) ;;
+esac
+if [ "$n" -lt 1004004 ]; then
+  echo 'kinesis: needs Bun >= 1.4.4 (https://bun.sh)' >&2
+  exit 127
+fi
+# The current directory is the user's project, so it must not steer kinesis: --no-env-file skips its .env files
+# (KINESIS_DEPS there would pick the code kinesis loads) and --config=/dev/null its bunfig.toml (preload scripts).
+exec "$bun" --no-env-file --config=/dev/null "$dir/kinesis.ts" "$@"

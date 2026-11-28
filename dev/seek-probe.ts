@@ -1,12 +1,16 @@
 // Seek purity check for runtime/runtime.js: every t must give the same computed styles in any seek order.
-// Usage: bun scripts/seek-probe.ts [path/to/runtime.js]
-import { chromium } from 'playwright';
+// Usage: bun dev/seek-probe.ts [path/to/runtime.js]
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type * as Playwright from 'playwright';
 
-const runtime = path.resolve(process.argv[2] ?? path.join(import.meta.dir, '..', 'runtime', 'runtime.js'));
+const scripts = path.join(import.meta.dir, '..', 'skills', 'kinesis', 'scripts');
+// Playwright lives in the skill's node_modules, not next to this file, so resolve it from there.
+const { chromium } = createRequire(path.join(scripts, 'package.json'))('playwright') as typeof Playwright;
+const runtime = path.resolve(process.argv[2] ?? path.join(scripts, 'runtime', 'runtime.js'));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kinesis-seek-'));
 const file = path.join(dir, 'probe.html');
 fs.writeFileSync(file, `<!doctype html><html><head><meta charset="utf-8">

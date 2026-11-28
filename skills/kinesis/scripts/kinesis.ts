@@ -14,7 +14,9 @@ import { DEFAULT_MODEL, DEFAULT_TONE, DEFAULT_VOICE, type Chapter, type Storyboa
 import { fishKey } from './src/env.ts';
 import { isSilent, spokenTokens } from './src/words.ts';
 import { fishTextHash, lintNarration, readTake, toFishText, voiceChapters } from './src/tts.ts';
-import { checkTerms, termPrompt } from './src/terms.ts';
+import { checkTerms, termPrompt, type TermBudget } from './src/terms.ts';
+import { checkIntake, stagePrompt, FILES as INTAKE, type Cmd, type Intake } from './src/intake.ts';
+import { entryBrief, fromStoryboard, insertAt, planGate, planRows, stamp, syncStoryboard, unclaimed, validatePlan, type PlanEntry, type PlanFile } from './src/plan.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
 import { launchChromium } from './src/browser.ts';
 import { renameOverSync } from './src/fsx.ts';
@@ -108,7 +110,7 @@ const option = (o: Options, key: string): string | undefined => {
 };
 function parseArgs(argv: string[]) {
   const pos: string[] = [], o: Options = {};
-  const flags: Record<string, true> = { plain: true, force: true, 'skip-audit': true, 'no-check': true, check: true, 'no-stitch': true, final: true, keep: true, install: true };
+  const flags: Record<string, true> = { plain: true, force: true, 'skip-audit': true, 'no-check': true, check: true, 'no-stitch': true, final: true, keep: true, install: true, prune: true, first: true };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (!a.startsWith('--')) { pos.push(a); continue; }
@@ -375,11 +377,141 @@ function lint(sb: Storyboard) {
 // The recovery steps for a failed term audit, as launcher commands on the resolved work dir.
 const termsFix = (work: string) => `Run ${cli('terms', work)}, give the prompt to a fresh-context subagent that writes terms.json, `
   + `then run ${cli('terms', work, '--check')}.`;
+
+// ---------------- intake (per-video clarifying questions and depth) ----------------
+// The term budget from the intake profile. Dies when the intake is incomplete: every video starts by asking the user.
+// Recovery commands for the intake and plan gates, as launcher commands on the resolved work dir.
+const cmdFor = (work: string): Cmd => (command, ...args) => cli(command, work, ...args);
+function termBudget(work: string): TermBudget {
+  const r = checkIntake(work, cmdFor(work));
+  if (!r.pass) die(`intake incomplete (stage: ${r.stage}).\n${r.reasons.join('\n')}\nRun ${cli('intake', work)} for the next step.`);
+  const p = r.profile!;
+  return { wordsPerTerm: p.wordsPerTerm, properNouns: p.properNouns, assumes: p.assumes, audience: p.summary };
+}
+function cmdIntake(pos: string[], o: Options) {
+  const work = workDir(pos[1]), f = path.join(work, INTAKE.intake);
+  const cur = readJSON<Intake>(f);
+  if (pos[2] === 'request') {
+    const request = pos.slice(3).join(' ').trim() || (option(o, 'file') ? fs.readFileSync(option(o, 'file')!, 'utf8').trim() : '');
+    if (!request) die('usage: intake <slug> request "<the user\'s request, verbatim>" (or --file F)');
+    if (cur?.request && cur.request !== request && !o.force) die(`${INTAKE.intake} already has a request; pass --force to replace it and its answers`);
+    putFile(f, JSON.stringify({ request, answers: cur?.request === request ? cur.answers : {} }, null, 2));
+  } else if (pos[2] === 'answer') {
+    const id = pos[3], ans = pos.slice(4).join(' ').trim();
+    if (!cur?.request) die(`no request yet; run ${cli('intake', work, 'request', '…')} first`);
+    const qs = (readJSON<{ questions?: { id: string }[] }>(path.join(work, INTAKE.questions))?.questions ?? []).map(q => q.id);
+    if (!id || !ans) die('usage: intake <slug> answer <id> "<the user\'s words>"');
+    if (!qs.includes(id)) die(`no question ${id} in ${INTAKE.questions} (have: ${qs.join(', ') || 'none'})`);
+    putFile(f, JSON.stringify({ ...cur, answers: { ...cur.answers, [id]: ans } }, null, 2));
+  } else if (pos[2]) die(`unknown intake action ${pos[2]}; use request, answer, or --check`);
+  const r = checkIntake(work, cmdFor(work));
+  if (r.stage === 'answers') {
+    console.log('Ask the user these, word for word, and record each reply:');
+    for (const q of r.questions!) {
+      const a = r.intake!.answers[q.id];
+      console.log(`\n[${q.id}] ${q.ask}${q.why ? `  (${q.why})` : ''}`);
+      if (q.hints?.length) console.log(`  examples: ${q.hints.join(' | ')}`);
+      console.log(a ? `  answered: ${a}` : '  (unanswered)');
+    }
+    console.log('');
+  }
+  const prompt = stagePrompt(r);
+  if (prompt) {
+    putFile(path.join(work, INTAKE.prompt), prompt);
+    log(`give ${path.join(work, INTAKE.prompt)} to a light-model subagent; it writes ${path.join(work, r.stage === 'questions' ? INTAKE.questions : INTAKE.profile)}`);
+  }
+  if (r.pass) {
+    const p = r.profile!;
+    console.table({ depth: p.summary, wordsPerTerm: p.wordsPerTerm, properNouns: p.properNouns, assumes: p.assumes.join('; '), onScreen: p.onScreen.join('; ') || '-', mustCover: p.mustCover.join('; ') || '-', skip: p.skip.join('; ') || '-' });
+    log('intake PASS');
+  } else {
+    log(`intake stage: ${r.stage}\n${r.reasons.map(x => '  - ' + x).join('\n')}`);
+    if (o.check) process.exit(1);
+  }
+}
+
+// ---------------- plan (chapter outline the user steers) ----------------
+type RawSB = Omit<Storyboard, 'chapters'> & { chapters: (Omit<Chapter, 'text'> & { text?: string })[] };
+function loadPlan(work: string, required = true): PlanFile | undefined {
+  const f = path.join(work, 'plan.json');
+  if (!fs.existsSync(f)) { if (required) die(`no plan.json; run plan <slug> add … or plan <slug> import`); return; }
+  const { plan, errors } = validatePlan(readJSON(f));
+  if (!plan) die(`plan.json: ${errors.join('\n')}`);
+  return plan;
+}
+function planGateFor(work: string) {
+  const plan = loadPlan(work, false);
+  return plan ? planGate(plan, readJSON<RawSB>(path.join(work, 'storyboard.json'))!, cmdFor(work)) : [];
+}
+function cmdPlan(pos: string[], o: Options) {
+  const work = workDir(pos[1]), sbf = path.join(work, 'storyboard.json');
+  const raw = readJSON<RawSB>(sbf); if (!raw) die(`cannot read ${sbf}`);
+  const act = pos[2], id = pos[3], pf = path.join(work, 'plan.json');
+  const save = (p: PlanFile) => { const { errors } = validatePlan(p); if (errors.length) die(errors.join('\n')); putFile(pf, JSON.stringify(p, null, 2)); };
+  const entry = (p: PlanFile) => { const e = p.chapters.find(x => x.id === id); if (!e) die(`no plan chapter ${id}`); return e; };
+  const where = { after: option(o, 'after'), before: option(o, 'before'), first: !!o.first };
+  const tryDo = <T>(f: () => T) => { try { return f(); } catch (e) { die(e instanceof Error ? e.message : String(e)); } };
+  if (act === 'import') {
+    if (fs.existsSync(pf) && !o.force) die('plan.json exists; pass --force to rebuild it from the storyboard');
+    const p = fromStoryboard(raw); save(p); stamp(p, raw, 'all'); putFile(sbf, JSON.stringify(raw, null, 2));
+  } else if (act === 'add') {
+    const p = loadPlan(work, false) ?? { chapters: [] };
+    const title = option(o, 'title'), question = option(o, 'question');
+    if (!id || !title || !question) die('usage: plan <slug> add <id> --title "…" --question "what this chapter answers" [--depth "…"] [--after ID|--before ID|--first]');
+    const e: PlanEntry = { id, title, question, must: [], avoid: [] };
+    const depth = option(o, 'depth'); if (depth) e.depth = depth;
+    tryDo(() => insertAt(p, e, where)); save(p);
+  } else if (act === 'set') {
+    const p = loadPlan(work)!, e = entry(p);
+    for (const k of ['title', 'question', 'depth'] as const) { const v = option(o, k); if (v !== undefined) { if (k === 'depth' && !v) delete e.depth; else e[k] = v; } }
+    save(p);
+  } else if (act === 'must' || act === 'avoid') {
+    const p = loadPlan(work)!, e = entry(p), point = pos.slice(4).join(' ').trim();
+    if (!point) die(`usage: plan <slug> ${act} <id> "<point>"`);
+    e[act].push(point); save(p);
+  } else if (act === 'unmust' || act === 'unavoid') {
+    const p = loadPlan(work)!, e = entry(p), list = e[act === 'unmust' ? 'must' : 'avoid'], n = Number(pos[4]);
+    if (!Number.isInteger(n) || n < 1 || n > list.length) die(`usage: plan <slug> ${act} <id> <n> (1 to ${list.length})`);
+    list.splice(n - 1, 1); save(p);
+  } else if (act === 'move') {
+    const p = loadPlan(work)!, e = entry(p);
+    p.chapters = p.chapters.filter(x => x !== e); tryDo(() => insertAt(p, e, where)); save(p);
+  } else if (act === 'rm') {
+    const p = loadPlan(work)!, e = entry(p); p.chapters = p.chapters.filter(x => x !== e); save(p);
+  } else if (act === 'sync') {
+    const p = loadPlan(work)!, r = tryDo(() => syncStoryboard(p, raw, !!o.prune));
+    if (r.removed.length) {
+      const rf = path.join(work, 'storyboard.removed.json'), old = readJSON<unknown[]>(rf, []);
+      putFile(rf, JSON.stringify([...old, ...r.removed], null, 2));
+      log(`removed ${r.removed.map(c => c.id).join(', ')} -> storyboard.removed.json`);
+    }
+    putFile(sbf, JSON.stringify(raw, null, 2));
+    if (r.added.length) { log(`added stub chapters ${r.added.join(', ')}; write them, then plan done`); cmdScaffold(['scaffold', work]); }
+  } else if (act === 'done') {
+    const p = loadPlan(work)!;
+    if (!id) die('usage: plan <slug> done <id[,id…]|all>');
+    const ids = tryDo(() => stamp(p, raw, id === 'all' ? 'all' : id.split(',')));
+    putFile(sbf, JSON.stringify(raw, null, 2)); log(`marked written: ${ids.join(', ')}`);
+  } else if (act === 'show' && id) {
+    const p = loadPlan(work)!; process.stdout.write(entryBrief(entry(p), checkIntake(work).profile?.summary)); return;
+  } else if (act && act !== 'show') die(`unknown plan action ${act}`);
+  const p = loadPlan(work, false);
+  if (!p) { log('no plan.json yet. Propose chapters with plan add, or plan import an existing storyboard.'); return; }
+  const fresh = readJSON<RawSB>(sbf)!, { rows } = planRows(p, fresh);
+  console.table(rows.map(r => ({ id: r.id, title: r.title, depth: r.depth.length > 40 ? r.depth.slice(0, 39) + '…' : r.depth, must: r.must, avoid: r.avoid, status: r.status })));
+  const profile = checkIntake(work).profile;
+  const miss = profile ? unclaimed(p, profile.mustCover) : [];
+  if (miss.length) log(`must-cover items no chapter mentions: ${miss.join('; ')}`);
+  const gate = planGate(p, fresh, cmdFor(work));
+  log(gate.length ? gate.join('\n') : 'storyboard matches plan');
+}
+
 function cmdTerms(pos: string[], o: Options) {
   const work = workDir(pos[1]), sb = loadSB(work);
   lint(sb);
+  const budget = termBudget(work);
   if (o.check) {
-    const report = checkTerms(work, sb);
+    const report = checkTerms(work, sb, budget);
     putFile(path.join(work, 'terms-report.json'), JSON.stringify(report, null, 2));
     console.table({ status: report.pass ? 'PASS' : 'FAIL', words: report.words, terms: report.terms,
       properNouns: report.properNouns, wordsPerTerm: report.wordsPerTerm, stale: report.stale });
@@ -387,14 +519,16 @@ function cmdTerms(pos: string[], o: Options) {
     return;
   }
   const file = path.join(work, 'terms-prompt.md');
-  putFile(file, termPrompt(sb));
+  putFile(file, termPrompt(sb, budget));
   console.log(file);
 }
 async function cmdTts(pos: string[], o: Options) {
   const work = workDir(pos[1]), sb = loadSB(work);
   lint(sb);
   if (!o['skip-audit']) {
-    const report = checkTerms(work, sb);
+    const gate = planGateFor(work);
+    if (gate.length) die(gate.join('\n'));
+    const report = checkTerms(work, sb, termBudget(work));
     if (!report.pass) die(`${report.reasons.join('\n')}\n${termsFix(work)}`);
   }
   // tts writes only in audio/, audio/<id> and audio/<id>/failed. Each is resolved on its own: a leaf that links back
@@ -1010,6 +1144,7 @@ function cmdBrief(pos: string[], o: Options) {
   const first = (s: string) => (plainText(s).match(/^[^.?!]*[.?!]/) || [plainText(s)])[0];
   const last = (s: string) => { const m = plainText(s).match(/[^.?!]*[.?!]/g) || [plainText(s)]; return m.slice(-2).join(' ').trim(); };
   const kit = fs.existsSync(path.join(work, 'scenes')) ? fs.readdirSync(path.join(work, 'scenes')).filter(f => /\.(js|css)$/.test(f)) : [];
+  const plan = loadPlan(work, false), profile = checkIntake(work).profile;
   let md = '';
   for (const id of ids) {
     const i = T.chs.findIndex(c => c.id === id); if (i < 0) die(`no chapter ${id}`);
@@ -1023,6 +1158,9 @@ function cmdBrief(pos: string[], o: Options) {
     md += `## Narration\n${c.text}\n\n`;
     if (c.visual) md += `## Visual\n${c.visual}\n\n`;
     if (c.takeaway) md += `## Takeaway\n${c.takeaway}\n\n`;
+    const pe = plan?.chapters.find(e => e.id === c.id);
+    if (pe) md += entryBrief(pe, profile?.summary);
+    if (profile) md += `## Video depth\n${profile.summary}\n- viewer already knows: ${profile.assumes.join('; ') || '-'}\n- allowed on screen: ${profile.onScreen.join('; ') || 'plain diagrams only'}\n\n`;
     md += `## Continuity\n`;
     md += prev ? `- before: ${prev.id} · ${prev.title}: ends with "${last(prev.text)}"${prev.visual ? `; visual: ${prev.visual.slice(0, 220)}` : ''}\n` : '- this is the first chapter\n';
     md += next ? `- after: ${next.id} · ${next.title}: starts with "${first(next.text)}"\n\n` : '- this is the last chapter\n\n';
@@ -1089,6 +1227,10 @@ const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>; native Windo
   help
   doctor [--install]
   init <slug|workdir> --title "Title" [--plain]
+  intake <slug> [request "…" [--force] | answer <id> "…"] [--check]
+  plan <slug> [show <id> | add <id> --title T --question Q [--depth D] [--after ID|--before ID|--first]
+              | set <id> [--title T] [--question Q] [--depth D] | must|avoid <id> "point" | unmust|unavoid <id> <n>
+              | move <id> --after ID|--before ID|--first | rm <id> | sync [--prune] | done <id,…|all> | import [--force]]
   scaffold <slug>
   terms <slug> [--check]
   tts <slug> [--force] [--model M] [--voice ID] [--skip-audit] [--no-check]
@@ -1100,6 +1242,9 @@ const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>; native Windo
   brief <slug> <id> [--file F]
   final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]
 
+Every video starts with intake: a light-model subagent drafts questions, the user answers in their own words,
+and the subagent turns the answers into depth.json, which sets the term budget. terms and tts refuse until it passes.
+plan.json is optional; once present, tts refuses while a chapter is new, out of order, or changed since plan done.
 Storyboard music: { enabled, volume, seed, mood, file }. Moods: calm, curious, tense, resolve; a chapter
 "mood" overrides music.mood. seed defaults to a hash of the slug. file plays your own track instead.
 Every command accepts --out DIR and a work directory instead of a slug.
@@ -1115,7 +1260,7 @@ if (import.meta.main) {
   const { pos, o } = parseArgs(process.argv.slice(2));
   outputRoot = option(o, 'out');
   const cmds: Record<string, (pos: string[], o: Options) => void | Promise<void>> = {
-    init: cmdInit, scaffold: cmdScaffold, terms: cmdTerms, tts: cmdTts, frame: cmdFrame,
+    init: cmdInit, intake: cmdIntake, plan: cmdPlan, scaffold: cmdScaffold, terms: cmdTerms, tts: cmdTts, frame: cmdFrame,
     storyboard: cmdStoryboard, render: cmdRender, stitch: cmdStitch, audit: cmdAudit, final: cmdFinal, brief: cmdBrief, doctor: cmdDoctor,
   };
   const fn = cmds[pos[0] || 'help'];

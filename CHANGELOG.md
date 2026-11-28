@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- Add `kinesis intake`: every video starts with clarifying questions. A fresh-context subagent on the lightest available model drafts them, always including one that asks the user to describe the depth in their own words. The agent asks the user each question word for word and records the replies with `intake <slug> answer`. A second light-model pass turns the answers into `work/depth.json`: what the viewer already knows, what to explain, cover, and skip, what may appear on screen, and the term budget. `terms` and `tts` refuse until `intake --check` passes, and changed answers make the profile stale.
+- Make the term gate follow the depth profile: the auditor hears the script as the described viewer and ignores terms that viewer knows. The budget is 40 to 150 spoken words per new term and 3 to 15 proper nouns; the profile is part of the audit hash.
+- Add `kinesis plan`, a chapter outline in `work/plan.json` that the user steers with `add`, `set`, `must`, `avoid`, `unmust`, `unavoid`, `move`, `rm`, `sync`, `done`, `import`, and `show`. Each storyboard chapter stores the hash of the entry it was written from, so changing an entry, including its per-chapter depth, marks only that chapter stale. `tts` refuses while a chapter is new, stale, or out of order. `brief` includes the chapter's plan entry and the video depth.
+- Document the light-model choice per agent in `references/harnesses.md`.
+
 ## 0.2.0
 
 - License the project under MIT.

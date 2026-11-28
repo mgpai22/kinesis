@@ -29,10 +29,21 @@ Windows quoting:
 
 Gemini CLI subagents cannot start other subagents. Give a chapter subagent only its own chapter.
 
+## Light model for intake
+
+The intake prompts are short and need no reasoning about the video, so run them on the cheapest model your agent can give a subagent:
+
+- If the subagent tool takes a model option, pick the smallest model, for example `model: "haiku"` on Claude Code's Agent tool.
+- If your agent sets subagent models in config (an agent file, a profile, or a role), use or make one on a small model.
+- If your agent cannot choose, use a default subagent. Do not answer the intake prompt in your own context.
+
+The user always answers the questions themselves. A subagent only drafts the questions and summarises the answers.
+
 ## No subagents
 
 If your agent cannot start subagents:
 
+- **Intake**: ask the user to paste each `work/intake-prompt.md` into a new session on a small model and save the JSON reply to the path `intake` prints.
 - **Term audit**: ask the user to paste `work/terms-prompt.md` into a new session and save the JSON reply to `work/terms.json`. Do not do the audit yourself; you wrote the script.
 - **Chapters**: build them yourself, one after another, with the same per-chapter loop.
 

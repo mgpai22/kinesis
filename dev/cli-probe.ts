@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fishTextHash, takeHash } from '../skills/kinesis/scripts/src/tts.ts';
 import { spokenWords } from '../skills/kinesis/scripts/src/words.ts';
 import type { Storyboard } from '../skills/kinesis/scripts/src/types.ts';
+import { intakeHash } from '../skills/kinesis/scripts/src/intake.ts';
 
 // The launcher, run as the docs say (sh, or kinesis.cmd through cmd on Windows), so every probe also runs its Bun check and bootstrap.
 const scripts = path.join(import.meta.dir, '..', 'skills', 'kinesis', 'scripts'), CLI = path.join(scripts, 'kinesis');
@@ -32,6 +33,14 @@ function project(name: string, chapters: { id: string; narration: string; mood?:
   Object.assign(sb, extra, { chapters: chapters.map(c => ({ title: c.id, scene: 'scenes/01-hook.html', ...c })) });
   fs.writeFileSync(f, JSON.stringify(sb));
   return { work, sb };
+}
+// A finished intake (questions answered, depth profile current), as the light-model subagents and the user leave it.
+function intakeDone(work: string) {
+  const intake = { request: 'probe', answers: { depth: 'overview' } }, questions = [{ id: 'depth', ask: 'How deep?' }];
+  fs.writeFileSync(path.join(work, 'intake.json'), JSON.stringify(intake));
+  fs.writeFileSync(path.join(work, 'intake-questions.json'), JSON.stringify({ questions }));
+  fs.writeFileSync(path.join(work, 'depth.json'), JSON.stringify({ intakeHash: intakeHash(intake, questions), summary: 'A newcomer.',
+    assumes: [], explain: [], mustCover: [], skip: [], onScreen: [], wordsPerTerm: 150, properNouns: 3 }));
 }
 // A take of `recorded` narration whose words carry `display` as stored by an older tts run; `audio` is its lavfi source.
 // Written as tts does: generation audio/<id>/<gen>/take.{wav,json}, then the pointer audio/<id>.take.
@@ -119,6 +128,9 @@ device(cli('init', path.join(root, 'con-title', 'work'), '--title', 'CON.mp4'), 
 // (PowerShell on Windows, running this Bun), never a bare `kinesis`.
 {
   const { work } = project('terms-hint', [{ id: 'c1', narration: 'One two.' }]);
+  // Without an intake, terms stops at the intake gate and names the launcher command for the next step.
+  fails(cli('terms', work, '--check'), 'intake incomplete', 'terms before intake');
+  intakeDone(work);
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const launcher = process.platform === 'win32' ? `& '[^']+' --no-env-file --config=NUL ${esc(`'${path.join(scripts, 'kinesis.ts')}'`)}` : esc(`sh '${CLI}'`);
   const cmd = `${launcher} terms ${esc(`'${work}'`)}`, r = cli('terms', work, '--check');
@@ -254,6 +266,7 @@ for (const enabled of [false, true]) {
     path.join(work, '..', 'draft', 'Probe - draft.mp4'), d('frames', 'c1@0.5.png'), d('storyboard', 'storyboard.md'),
     d('audit', 'draft', 'c1.report.json'), d('audit', 'draft', 'report.json')];
   const planted = plant(victim, ...links);
+  intakeDone(work);
   ok(cli('terms', work), 'terms');
   ok(cli('render', work, '--res', '320x180', '--fps', '10'), 'render');
   assert.match(fs.readFileSync(d('draft', 'captions.srt'), 'utf8'), /this — then/);

@@ -14,7 +14,7 @@ compatibility: >
   Fish Audio API key with API balance, and network access (first-run package
   and Chromium install, Fish Audio). Linux, macOS, WSL, or Windows 10/11.
 metadata:
-  version: "0.2.0"
+  version: "0.3.0"
 ---
 
 # kinesis
@@ -35,14 +35,20 @@ Use `--plain` at `init` for diagrams of systems or agents.
 CAUTION: `final` replaces published outputs and deletes `work/` and `draft/` unless `--keep` is set. Confirm before it runs.
 On Windows, ask the user to close the video in any player before `final` or `render`; a locked `.mp4` fails after short retries.
 
-1. **Understand.** Choose the learner's question, the concrete example, and the ideas needed to answer it. Verify uncertain claims.
-2. **Storyboard.** Run `init <slug> --title "Title"`, then edit `work/storyboard.json`. Use strict JSON, one idea per chapter.
-3. **Audit terms.** Run `terms <slug>`. Give `work/terms-prompt.md` to a fresh-context subagent. It writes `work/terms.json`. Run `terms <slug> --check`. Fix the script and repeat with a fresh subagent until PASS. This gate requires at least 150 spoken words per introduced term and at most three proper nouns. Narration changes invalidate the audit.
-4. **Build scenes.** Run `scaffold <slug>`, then edit each scene. Keep one focal point and leave the caption area below y=930 clear.
-5. **Voice.** Run `tts <slug>`. This lints narration, checks the term gate, voices changed chapters, and writes word times and cues. Use `V.cue('name', fallback)` to time motion. `render` and `frame` refuse a take whose narration changed since the last `tts` run; run `tts` again.
-6. **Review drafts.** Run `frame <slug> <id> <times…>`, `render <slug>`, then `audit <slug>`. Read the frame and audit PNGs. Watch the draft. Fix sync, static stretches, abrupt jumps, busy motion, caption overlap, and scene errors. Repeat. Apply the teaching audit too. `stitch` refuses clips whose timing, cues, words, or resolution changed, and prints the `render` command that redoes them.
-7. **Finish.** Run `final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]` only after the draft passes review. It refuses `--only`, `--no-stitch`, `--skip-audit`, and `--no-check`. It publishes nothing if a scene errors, a take is missing, or a chapter has no audit result.
-8. **Report.** Give the final path, duration, chapter timestamps, and any intentional audit flags.
+1. **Intake (every video, never skipped).** Run `init <slug> --title "Title"`, then `intake <slug> request "<the user's request, verbatim>"`. Then follow the loop below; `terms` and `tts` refuse until `intake <slug> --check` passes.
+   - Give `work/intake-prompt.md` to a fresh-context subagent on the **lightest model your agent offers**; [harnesses.md](references/harnesses.md) says how to pick one. It writes `work/intake-questions.json`. Do not draft the questions yourself. Without subagents, ask the user to paste the prompt into a new session on a small model and save the JSON reply.
+   - Run `intake <slug>`. It prints the questions. Ask the user each one word for word, with its example hints, using your agent's way of asking the user a question. The `depth` question asks the user to describe in their own words how deep this video goes. Never answer for the user, never carry a depth over from another video, and never infer it from the request.
+   - Record each reply verbatim with `intake <slug> answer <id> "<their words>"`.
+   - Run `intake <slug>` again. Give the new `work/intake-prompt.md` to a fresh light-model subagent. It writes `work/depth.json`: a summary, what the viewer already knows, what must be covered or skipped, what may appear on screen (code, requests…), and the term budget.
+   - Run `intake <slug> --check`. Show the user the printed profile, and redo the answers if they disagree.
+2. **Plan chapters.** Propose an outline that covers every `mustCover` item at the profile's depth. For each chapter, run `plan <slug> add <id> --title "…" --question "what it answers"`, adding `must` points and an optional per-chapter `--depth`. Show `plan <slug>` to the user and apply their changes with `set`, `must`, `avoid`, `move`, `add` and `rm`. Verify uncertain claims.
+3. **Storyboard.** Run `plan <slug> sync` to create the chapters in plan order, then write each chapter in `work/storyboard.json` to its plan entry. Use strict JSON, one idea per chapter. Run `plan <slug> done <id,…|all>` for each chapter written. A later plan change marks only that chapter stale; rewrite it and run `done` again. `tts` refuses while any chapter is new, stale or out of order.
+4. **Audit terms.** Run `terms <slug>`. Give `work/terms-prompt.md` to a fresh-context subagent. It writes `work/terms.json`. Run `terms <slug> --check`. Fix the script and repeat with a fresh subagent until PASS. The auditor hears the script as the viewer described in `depth.json` and does not count what that viewer already knows. The budget comes from the profile: between 40 and 150 spoken words per new term, and between 3 and 15 proper nouns. Narration and profile changes invalidate the audit.
+5. **Build scenes.** Run `scaffold <slug>`, then edit each scene. Keep one focal point and leave the caption area below y=930 clear.
+6. **Voice.** Run `tts <slug>`. This lints narration, checks the term gate, voices changed chapters, and writes word times and cues. Use `V.cue('name', fallback)` to time motion. `render` and `frame` refuse a take whose narration changed since the last `tts` run; run `tts` again.
+7. **Review drafts.** Run `frame <slug> <id> <times…>`, `render <slug>`, then `audit <slug>`. Read the frame and audit PNGs. Watch the draft. Fix sync, static stretches, abrupt jumps, busy motion, caption overlap, and scene errors. Repeat. Apply the teaching audit too. `stitch` refuses clips whose timing, cues, words, or resolution changed, and prints the `render` command that redoes them.
+8. **Finish.** Run `final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]` only after the draft passes review. It refuses `--only`, `--no-stitch`, `--skip-audit`, and `--no-check`. It publishes nothing if a scene errors, a take is missing, or a chapter has no audit result.
+9. **Report.** Give the final path, duration, chapter timestamps, and any intentional audit flags.
 
 ## Storyboard and narration
 
@@ -105,6 +111,27 @@ Music is on by default and ducks beneath speech. Each video gets its own score; 
 - The key stays the same for the whole video, and moods crossfade over 2 s at chapter boundaries.
 - `music.file` loops or is cut to the video length, fades in and out, and ducks like the score. Moods and seed are then ignored.
 
+## Depth
+
+Depth is the user's own description for this video, so two videos on the same subject can differ.
+Write at the depth in `depth.json`, or in a chapter's plan `depth` when it has one. A deep video names real things: endpoints, parameters, request and response bodies, file formats, failure modes and limits. Put them on screen when `onScreen` allows it, with a concrete running example. Teach only what `explain` lists, and do not re-explain what the viewer `assumes`.
+If a requested topic has no official or documented answer, say so in the video and show what does exist. Do not drift up to an overview.
+
+## Plan API
+
+| Command | Effect |
+|---|---|
+| `plan <slug>` | Show the outline, each chapter's status (`new`, `stale`, `ok`) and uncovered must-cover items |
+| `plan <slug> show <id>` | Show one entry as the chapter writer sees it |
+| `plan <slug> add <id> --title T --question Q [--depth D] [--after ID\|--before ID\|--first]` | Insert a chapter |
+| `plan <slug> set <id> [--title T] [--question Q] [--depth D]` | Change an entry; `--depth ""` returns it to the video depth |
+| `plan <slug> must\|avoid <id> "point"` / `unmust\|unavoid <id> <n>` | Add or remove what the chapter must or must not say |
+| `plan <slug> move <id> --after ID\|--before ID\|--first` / `rm <id>` | Reorder or remove |
+| `plan <slug> sync [--prune]` | Reorder storyboard chapters to the plan and add stubs; `--prune` moves unplanned chapters to `storyboard.removed.json` |
+| `plan <slug> done <id,…\|all>` | Mark chapters as written from their current entry |
+| `plan <slug> import [--force]` | Build a plan from an existing storyboard |
+
+`brief` includes the chapter's plan entry and the video depth, so chapter subagents write to them.
 ## Chapter subagents
 
 For more than four chapters, give each chapter to its own fresh-context subagent. Run them in parallel if your agent supports it, else one after another. Without subagents, do the chapters yourself in order.
@@ -112,7 +139,7 @@ The main agent owns narration, the term gate, the shared palette or `scenes/kit.
 Use [kit-example.js](references/kit-example.js) only if shared scene helpers are useful.
 
 Give each chapter subagent:
-- The result of `brief <slug> <id> --file <path>`, its own scene path, and the reference scene.
+- The result of `brief <slug> <id> --file <path>` (it includes the chapter's plan entry and the video depth), its own scene path, and the reference scene.
 - `references/scenes.md`, `references/3blue.md`, and `references/teaching.md`, and the `<skill>` path.
 - Permission to edit only its scene. Never edit the storyboard or shared kit. Never run `tts`, `stitch`, or `final`.
 - The loop `frame` → `render --only <id> --no-stitch --jobs 1` → `audit --only <id> --jobs 1`, then read the PNG.
@@ -137,6 +164,8 @@ Use local assets only. `init` copies KaTeX and its fonts into `work/runtime/kate
 |---|---|
 | `doctor [--install]` | Check Bun, ffmpeg, Chromium, the Fish key, and Fish reachability |
 | `init <slug\|workdir> --title "…" [--plain]` | Create the storyboard and local runtime |
+| `intake <slug> [request "…" \| answer <id> "…"] [--check]` | Run the per-video clarifying questions and depth profile |
+| `plan <slug> …` | Steer the chapter outline (see Plan API) |
 | `terms <slug>` / `terms <slug> --check` | Prepare the fresh-context term audit / enforce it |
 | `scaffold <slug>` | Create one starter scene per chapter |
 | `tts <slug> [--voice ID] [--model M] [--force]` | Create narration and word-timed cues |
@@ -154,7 +183,7 @@ The first command installs the CLI's packages into a cache (`~/.cache/kinesis/de
 
 ```text
 <root>/<slug>/
-  work/                         storyboard.json, terms files, runtime/, scenes/, audio/, audits
+  work/                         storyboard.json, intake.json, depth.json, plan.json, terms files, runtime/, scenes/, audio/, audits
   work/<draft|final>/clips/     chapter clips and their meta
   draft/<Title> - draft.mp4
   storyboard/<Title> - storyboard.png

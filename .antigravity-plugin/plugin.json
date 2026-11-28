@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "kinesis",
   "displayName": "Kinesis",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Make narrated explainer videos: storyboard, Fish Audio narration with word-level cues, HTML scenes rendered by Playwright, and ffmpeg stitching with captions and music.",
   "author": {
     "name": "mgpai22"

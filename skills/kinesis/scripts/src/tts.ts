@@ -378,7 +378,8 @@ async function locked<T>(lock: string, log: (...a: unknown[]) => void, fn: () =>
 // live gets <gen>/retired, the time it stopped being live, and old generations go: a retired take an hour after that
 // time (a stitch that resolved an older pointer keeps its files that long), a take never committed (no record, not
 // live) an hour after it was named (its writer held the lock, so none is still writing it), and every failed take but
-// the newest 3. A take whose record cannot be read is kept. A passing take also removes <id>.failed.
+// the newest 3. A take whose record cannot be read is kept, and a commit that cannot write its record deletes nothing.
+// A passing take also removes <id>.failed.
 const KEEP_MS = 60 * 60_000;
 async function expired(dir: string, name: string): Promise<boolean> {
   let since: number;
@@ -414,8 +415,11 @@ async function commit(audio: string, id: string, kind: 'take' | 'failed', data: 
   } finally {
     if (made && !swapped) await tidy(log, `remove partial take ${dir}`, () => rm(dir, { recursive: true, force: true }));
   }
-  if (prev) await tidy(log, `record retirement of ${join(parent, prev)}`, () => putFile(join(parent, prev, 'retired'), new Date(Date.now()).toISOString() + '\n'));
+  // Without its record the take just replaced would count as never committed, and its old name would delete it now.
+  let recorded = !prev;
+  if (prev) await tidy(log, `record retirement of ${join(parent, prev)} (old takes are kept)`, async () => { await putFile(join(parent, prev, 'retired'), new Date(Date.now()).toISOString() + '\n'); recorded = true; });
   if (kind === 'take') await tidy(log, `remove ${id}.failed`, () => rm(join(audio, `${id}.failed`), { force: true }));
+  if (!recorded) return;
   let gens: string[] = [];
   await tidy(log, `list ${parent}`, async () => { gens = (await readdir(parent)).filter(name => GEN.test(name)).sort(); });
   for (const [i, name] of gens.entries()) {
@@ -751,6 +755,17 @@ if (import.meta.main) {
   Date.now = realNow;
   deepStrictEqual(await gens(), [replaced.gen, liveTake(moved).gen]);
   deepStrictEqual(await readFile(replaced.wav), replacedWav);
+  // A retirement record that cannot be written skips GC for that commit, so the take it replaced survives even long
+  // after it was named.
+  const unrecorded = liveTake(moved), unrecordedWav = await readFile(unrecorded.wav);
+  lines = [];
+  fault = s => { if (s.startsWith('tidy record retirement')) throw new Error(`fault at ${s}`); };
+  Date.now = () => realNow() + 5 * KEEP_MS;
+  await voiceChapters(work, storyboard(moved), { force: true }, quiet);
+  Date.now = realNow;
+  fault = () => {};
+  equal(lines.some(line => line.startsWith('could not record retirement')), true, lines.join('\n'));
+  deepStrictEqual(await readFile(unrecorded.wav), unrecordedWav);
 
   // A commit between readTake's two pointer reads (old take with a newer failure, then a passing commit swaps the take
   // and removes the failure) yields the new take, never the old one as live.

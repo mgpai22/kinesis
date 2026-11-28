@@ -1,6 +1,5 @@
 #!/usr/bin/env bun
 /// <reference lib="dom" />
-import { DEPS } from './bootstrap.ts';
 import type { Browser, Page } from 'playwright';
 import type * as Playwright from 'playwright';
 import { createRequire } from 'node:module';
@@ -51,11 +50,19 @@ const WIN = process.platform === 'win32';
 const shq = (s: string) => /^[\w.=-]+$/.test(s) ? s : WIN ? `'${s.replace(/['\u2018-\u201b]/g, '$&$&')}'` : `'${s.replaceAll("'", `'\\''`)}'`;
 // arg names a path rather than a slug: absolute, holding '/' (or '\\' on Windows), or drive-relative (C:demo).
 const isPathArg = (arg: string) => path.isAbsolute(arg) || arg.includes('/') || arg.includes(path.sep) || (WIN && /^[a-z]:/i.test(arg));
-// A copy-paste command that runs this CLI again. Windows: the Bun running now, with kinesis.ps1's flags (NUL: Bun maps
+// A copy-paste command that runs this CLI again. Windows: the Bun running now, with the launchers' flags (NUL: Bun maps
 // a path ending in \NUL to the null device). Elsewhere sh, because installers such as gh skill drop the execute bit.
 const cli = (...args: string[]) => [...WIN
   ? ['&', shq(process.execPath), '--no-env-file', '--config=NUL', shq(path.join(HERE, 'kinesis.ts'))]
   : ['sh', shq(path.join(HERE, 'kinesis'))], ...args.map(shq)].join(' ');
+// PowerShell runs this file with Bun directly, past the launchers' checks, so the CLI repeats them: Bun 1.4.4 or later,
+// and the flags that keep the current project's .env and bunfig.toml out (see kinesis.cmd). bootstrap.ts is imported
+// after the check, not statically, because importing it installs dependencies under KINESIS_DEPS.
+if (!Bun.semver.satisfies(Bun.version, '>=1.4.4')) die('needs Bun >= 1.4.4 (https://bun.sh)');
+if (!process.execArgv.includes('--no-env-file') || !process.execArgv.some(a => a.startsWith('--config='))) {
+  die(`run Bun with --no-env-file and --config, as in: ${cli(...process.argv.slice(2))}`);
+}
+const { DEPS } = await import('./bootstrap.ts');
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, SLUG = /^[a-z0-9][a-z0-9-]{0,99}$/;
 // Chapter ids that would name a file the CLI writes for itself (audit/<mode>/report.json, audio/score-<key>.wav).
 const RESERVED = ['out', 'seg', 'final', 'draft', 'audio', 'failed', 'report'], RESERVED_RE = /^score-[0-9a-f]{16}$/;

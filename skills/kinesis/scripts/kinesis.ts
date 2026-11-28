@@ -397,7 +397,8 @@ async function cmdTts(pos: string[], o: Options) {
     const report = checkTerms(work, sb);
     if (!report.pass) die(`${report.reasons.join('\n')}\n${termsFix(work)}`);
   }
-  for (const c of sb.chapters) under(work, 'audio', c.id);
+  // Covers audio/, audio/<id> and audio/<id>/failed: tts makes generation folders only inside these.
+  for (const c of sb.chapters) under(work, 'audio', c.id, 'failed');
   await voiceChapters(work, sb, { force: !!o.force, model: option(o, 'model'), voice: option(o, 'voice'), check: !o['no-check'] }, log);
   const T = timeline(work, sb, 30);
   const cuesOut = Object.fromEntries(T.chs.map(c => [c.id, { duration: r3(c.D), cues: c.cues }]));

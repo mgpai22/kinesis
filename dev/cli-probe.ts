@@ -163,6 +163,22 @@ device(cli('init', path.join(root, 'con-title', 'work'), '--title', 'CON.mp4'), 
   fails(cli('brief', work), 'c1: last voice check failed \\(see audio.c1.failed.2000000000000-00000000.take\\.json\\)', 'newer failure pointer');
 }
 
+// tts refuses a symlinked audio/<id>/failed before a cached take that fails its recheck is written through it. HOME
+// points at an empty folder and FISH_API_KEY is unset, so a regression fails without a Fish call.
+{
+  const { work, sb } = project('failed-link', [{ id: 'c1', narration: 'One two three.' }]);
+  take(work, sb, 'c1', 'One two three.', []);
+  const json = path.join(work, 'audio', 'c1', GEN, 'take.json');
+  fs.writeFileSync(json, JSON.stringify({ ...JSON.parse(fs.readFileSync(json, 'utf8')), asr: [{ text: 'one', t: 0, end: 0.25 }] }));
+  const outside = path.join(root, 'failed-link', 'outside'), home = path.join(root, 'failed-link', 'home');
+  fs.mkdirSync(outside); fs.mkdirSync(home);
+  fs.symlinkSync(outside, path.join(work, 'audio', 'c1', 'failed'), dirLink);
+  const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CACHE_HOME: process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache') };
+  delete env.FISH_API_KEY;
+  fails(run(['tts', work, '--skip-audit'], { env }), 'resolves outside', 'symlinked audio/c1/failed');
+  assert.deepEqual(fs.readdirSync(outside), [], 'tts wrote a failed take through audio/c1/failed');
+}
+
 // A take counts only through its pointer: a generation with no pointer, or a pointer with the wrong hash (a commit
 // that stopped before the swap), stops render and frame; the matching pointer lets them run.
 {

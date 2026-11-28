@@ -1,7 +1,7 @@
 import { deepStrictEqual, equal, notEqual, rejects, throws } from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, existsSync, readFileSync } from 'node:fs';
-import { copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { constants, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fishKey } from './env.ts';
@@ -307,11 +307,17 @@ function readPointer(file: string): Pointer | undefined {
 }
 
 export interface LiveTake { take: Take; wav: string; gen: string; hash: string }
+let fault = (_step: string) => {};   // the self-check throws from, or acts at, chosen steps
+
 // Chapter `id` as render sees it. live: the take its pointer names, when pointer, json and wav agree with each other and
 // with `source`. failed: the failed take's json, when the last voice check failed after the live take was committed.
 // present: some take file exists, committed or not.
 export function readTake(audio: string, id: string, source: string): { live?: LiveTake; failed?: string; present: boolean } {
-  const ref = readPointer(join(audio, `${id}.take`)), bad = readPointer(join(audio, `${id}.failed`));
+  // .failed first: a commit between the two reads then yields a take newer than that failure, never an old take
+  // whose failure was removed in between.
+  const bad = readPointer(join(audio, `${id}.failed`));
+  fault('between pointers');
+  const ref = readPointer(join(audio, `${id}.take`));
   const present = [`${id}.take`, `${id}.failed`, id, `${id}.json`, `${id}.wav`].some(name => existsSync(join(audio, name)));
   const failed = bad && (!ref || bad.gen > ref.gen) ? join(audio, id, 'failed', bad.gen, 'take.json') : undefined;
   if (!ref) return { failed, present };
@@ -322,7 +328,7 @@ export function readTake(audio: string, id: string, source: string): { live?: Li
   return { live: { take, wav, gen: ref.gen, hash: ref.hash }, failed, present };
 }
 
-let fault = (_step: string) => {};   // the self-check throws from chosen steps
+const notFolder = (p: string) => new Error(`${p} is not a folder (a symlink?); remove it and rerun tts`);
 
 // Cleanup: an error is logged, never thrown, so it cannot hide the error or result that led here.
 async function tidy(log: (...a: unknown[]) => void, what: string, fn: () => Promise<unknown>): Promise<void> {
@@ -350,7 +356,11 @@ async function locked<T>(lock: string, log: (...a: unknown[]) => void, fn: () =>
   for (let waited = false; ; waited = true) {
     try { await mkdir(lock); break; } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
     let age = 0;
-    try { age = Date.now() - (await stat(lock)).mtimeMs; } catch { continue; }
+    try {
+      const s = await lstat(lock);
+      if (!s.isDirectory()) throw notFolder(lock);
+      age = Date.now() - s.mtimeMs;
+    } catch (e) { if (missing(e)) continue; throw e; }
     if (age > LOCK_STALE_MS) throw new Error(`Another tts run has held ${lock} for over 10 minutes; if none is running, remove that folder and rerun tts.`);
     if (!waited) log(`waiting for another tts run to release ${lock} (if none is running, remove that folder)`);
     await Bun.sleep(250);
@@ -364,18 +374,20 @@ async function locked<T>(lock: string, log: (...a: unknown[]) => void, fn: () =>
 
 // Write a new generation of chapter `id` (audio: wav bytes, or a committed wav to link) and point <id>.<kind> at it.
 // Before the pointer swap nothing visible changes and the partial generation is removed; after it, old generations
-// go: every take but the new and the one it replaced (a stitch that resolved the old pointer still finds it), and
-// every failed take but the newest 3. A passing take also removes <id>.failed.
+// go: a take once it has not been live for an hour (a stitch that resolved an older pointer keeps its files that long),
+// and every failed take but the newest 3. A passing take also removes <id>.failed.
+const KEEP_MS = 60 * 60_000;
 async function commit(audio: string, id: string, kind: 'take' | 'failed', data: Buffer | string, take: Take, hash: string, log: (...a: unknown[]) => void): Promise<void> {
   const parent = kind === 'take' ? join(audio, id) : join(audio, id, 'failed'), pointer = join(audio, `${id}.${kind}`);
   // Names sort by creation time (zero-padded milliseconds, then random hex), and a new name always sorts after both
   // pointers, so a failure and a take written in the same millisecond still compare in the order they happened.
-  const previous = readPointer(pointer)?.gen;
   const ms = Math.max(Date.now(), ...['take', 'failed'].map(k => Number(readPointer(join(audio, `${id}.${k}`))?.gen.slice(0, 13) ?? -1) + 1));
   const gen = `${String(ms).padStart(13, '0')}-${randomUUID().slice(0, 8)}`, dir = join(parent, gen), wav = join(dir, 'take.wav');
   let made = false, swapped = false;
   try {
     await mkdir(parent, { recursive: true });
+    // mkdir follows a planted symlink; refuse one, so nothing is written outside audio/. The generation itself is new.
+    for (const folder of new Set([join(audio, id), parent])) if (!(await lstat(folder)).isDirectory()) throw notFolder(folder);
     fault('gen');
     await mkdir(dir);
     made = true;
@@ -393,8 +405,11 @@ async function commit(audio: string, id: string, kind: 'take' | 'failed', data: 
   if (kind === 'take') await tidy(log, `remove ${id}.failed`, () => rm(join(audio, `${id}.failed`), { force: true }));
   let gens: string[] = [];
   await tidy(log, `list ${parent}`, async () => { gens = (await readdir(parent)).filter(name => GEN.test(name)).sort(); });
-  const keep = kind === 'take' ? [gen, previous] : gens.slice(-3);
-  for (const name of gens) if (!keep.includes(name)) await tidy(log, `remove old take ${join(parent, name)}`, () => rm(join(parent, name), { recursive: true, force: true }));
+  // A take stopped being live when the next generation was named.
+  for (const [i, name] of gens.entries()) {
+    const old = kind === 'failed' ? i < gens.length - 3 : name !== gen && i + 1 < gens.length && Date.now() - Number(gens[i + 1]!.slice(0, 13)) > KEEP_MS;
+    if (old) await tidy(log, `remove old take ${join(parent, name)}`, () => rm(join(parent, name), { recursive: true, force: true }));
+  }
 }
 
 // Takes made before generations: audio/<id>.wav, .json and .hash. A committed one (hash matches its json) becomes the
@@ -671,8 +686,8 @@ if (import.meta.main) {
     deepStrictEqual(await readFile(good.wav), goodWav, step);
     deepStrictEqual(await gens(), goodGens, step);
   }
-  // A cleanup failure on top of it is logged and never replaces the error; the orphan goes with the next commit, which
-  // keeps the take it replaced.
+  // A cleanup failure on top of it is logged and never replaces the error; the orphan goes with old takes an hour
+  // later (below).
   lines = [];
   fault = s => { if (s === 'pointer' || s.startsWith('tidy remove partial')) throw new Error(`fault at ${s}`); };
   await rejects(voiceChapters(work, storyboard(narration), { force: true }, quiet), /fault at pointer/);
@@ -681,7 +696,7 @@ if (import.meta.main) {
   deepStrictEqual(liveTake(), good);
   equal((await gens()).length, goodGens.length + 1);
   await voiceChapters(work, storyboard(narration), { force: true }, quiet);
-  deepStrictEqual(await gens(), [good.gen, liveTake().gen].sort());
+  equal((await gens()).length, goodGens.length + 2);
 
   // Two forced writers on one chapter, then a cached recheck (cue moved) racing --force: the lock runs them one after
   // the other, both succeed, and the pointer names one whole generation.
@@ -693,17 +708,40 @@ if (import.meta.main) {
     const now = liveTake();
     equal([0.3, 0.6].includes(now.take.cues.c!), true);
     equal((await readFile(now.wav)).length > 44, true);
-    equal((await gens()).length, 2);
     equal(existsSync(join(audio, 'c1.lock')), false);
   }
 
-  // A stitch that resolved the pointer keeps reading its own generation through the next commit.
+  // A stitch that resolved the pointer keeps its generation for an hour after it stops being live: two commits in
+  // quick succession keep all three generations. A commit over an hour later removes every take but the live one and
+  // the one it replaced, the orphan above included.
   const resolved = liveTake(moved), resolvedWav = await readFile(resolved.wav);
   await voiceChapters(work, storyboard(moved), { force: true }, quiet);
-  notEqual(liveTake(moved).gen, resolved.gen);
-  deepStrictEqual(await readFile(resolved.wav), resolvedWav);
+  const second = liveTake(moved).gen;
   await voiceChapters(work, storyboard(moved), { force: true }, quiet);
-  equal(existsSync(resolved.wav), false);
+  const third = liveTake(moved).gen;
+  deepStrictEqual((await gens()).filter(gen => [resolved.gen, second, third].includes(gen)), [resolved.gen, second, third]);
+  deepStrictEqual(await readFile(resolved.wav), resolvedWav);
+  const realNow = Date.now;
+  Date.now = () => realNow() + KEEP_MS + 60_000;
+  await voiceChapters(work, storyboard(moved), { force: true }, quiet);
+  Date.now = realNow;
+  deepStrictEqual(await gens(), [third, liveTake(moved).gen]);
+
+  // A commit between readTake's two pointer reads (old take with a newer failure, then a passing commit swaps the take
+  // and removes the failure) yields the new take, never the old one as live.
+  const current = liveTake(moved), oldPointer = await readFile(join(audio, 'c1.take'), 'utf8');
+  await commit(audio, 'c1', 'failed', current.wav, current.take, current.hash, quiet);
+  const failedPointer = await readFile(join(audio, 'c1.failed'), 'utf8');
+  await commit(audio, 'c1', 'take', current.wav, current.take, current.hash, quiet);
+  const passed = liveTake(moved).gen, passedPointer = await readFile(join(audio, 'c1.take'), 'utf8');
+  await writeFile(join(audio, 'c1.take'), oldPointer);
+  await writeFile(join(audio, 'c1.failed'), failedPointer);
+  notEqual(state(moved).failed, undefined);
+  fault = s => { if (s === 'between pointers') { writeFileSync(join(audio, 'c1.take'), passedPointer); rmSync(join(audio, 'c1.failed')); } };
+  const between = state(moved);
+  fault = () => {};
+  equal(between.live?.gen, passed);
+  equal(between.failed, undefined);
 
   // Repeated failed runs: every failed take gets its own generation, never overwritten; the newest 3 are kept.
   heard = ['one', 'three'];
@@ -721,11 +759,27 @@ if (import.meta.main) {
   deepStrictEqual(await gens('failed'), Object.keys(seen).sort().slice(-3));
   heard = ['one', 'two', 'three'];
 
+  // A symlink planted at audio/c1/failed is refused before a failed take is written through it.
+  const dirLink = process.platform === 'win32' ? 'junction' : 'dir', elsewhere = `${work}.elsewhere`;
+  await mkdir(elsewhere);
+  await rm(join(audio, 'c1', 'failed'), { recursive: true });
+  await symlink(elsewhere, join(audio, 'c1', 'failed'), dirLink);
+  heard = ['one', 'three'];
+  await rejects(voiceChapters(work, storyboard(moved), { force: true }, quiet), /c1.failed is not a folder/);
+  heard = ['one', 'two', 'three'];
+  deepStrictEqual(await readdir(elsewhere), []);
+  await rm(join(audio, 'c1', 'failed'), { recursive: true });
+  await rm(elsewhere, { recursive: true });
+
   // A lock left by a dead process is reported once stale, never taken over.
   await mkdir(join(audio, 'c1.lock'));
   const old = new Date(Date.now() - 11 * 60_000);
   await utimes(join(audio, 'c1.lock'), old, old);
   await rejects(voiceChapters(work, storyboard(moved), {}, quiet), /held .*c1\.lock for over 10 minutes/);
+  await rm(join(audio, 'c1.lock'), { recursive: true });
+  // A lock path that is not a folder (a dangling symlink) is an error, not an endless wait.
+  await symlink(join(work, 'nowhere'), join(audio, 'c1.lock'), dirLink);
+  await rejects(voiceChapters(work, storyboard(moved), {}, quiet), /c1\.lock is not a folder/);
   await rm(join(audio, 'c1.lock'), { recursive: true });
 
   // A committed take in the flat layout (audio/c1.wav, .json, .hash) moves into a generation with no request; a flat

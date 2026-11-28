@@ -51,7 +51,9 @@ const shq = (s: string) => process.platform === 'win32' ? `"${s.replaceAll('\\',
 // arg names a path rather than a slug: absolute, or holding '/' (or '\\' on Windows).
 const isPathArg = (arg: string) => path.isAbsolute(arg) || arg.includes('/') || arg.includes(path.sep);
 // How to run this CLI again. sh, because installers such as gh skill copy the launcher without its execute bit.
-const CLI = `sh ${shq(path.join(HERE, 'kinesis'))}`;
+// On Windows the agent's shell may be PowerShell, cmd or Git Bash; this bun line runs unchanged in all three,
+// with the same flags kinesis.cmd passes (NUL: Bun maps a path ending in \NUL to the null device).
+const CLI = process.platform === 'win32' ? `bun --no-env-file --config=NUL ${shq(path.join(HERE, 'kinesis.ts'))}` : `sh ${shq(path.join(HERE, 'kinesis'))}`;
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, SLUG = /^[a-z0-9][a-z0-9-]{0,99}$/;
 // Chapter ids that would name a file the CLI writes for itself (audit/<mode>/report.json, audio/score-<key>.wav).
 const RESERVED = ['out', 'seg', 'final', 'draft', 'audio', 'failed', 'report'], RESERVED_RE = /^score-[0-9a-f]{16}$/;
@@ -1010,8 +1012,12 @@ async function cmdDoctor(_pos: string[], o: Options) {
   };
   const firstLine = (e: unknown) => (e instanceof Error ? e.message : String(e)).split('\n').find(l => l.trim())?.trim() ?? 'unknown error';
   const [major = 0, minor = 0, patch = 0] = Bun.version.split('.').map(n => parseInt(n, 10));
-  report(major * 1e6 + minor * 1e3 + patch >= 1004004, 'bun', `${Bun.version} (needs >= 1.4.4)`, ['(any OS): bun upgrade']);
-  const media = ['(macOS): brew install ffmpeg', '(Debian/Ubuntu): sudo apt install ffmpeg'];
+  const win = process.platform === 'win32';
+  report(major * 1e6 + minor * 1e3 + patch >= 1004004, 'bun', `${Bun.version} (needs >= 1.4.4)`,
+    ['(any OS): bun upgrade', ...win ? ['(Windows, reinstall): powershell -c "irm bun.sh/install.ps1|iex"'] : []]);
+  const media = win
+    ? ['(Windows): winget install Gyan.FFmpeg, then open a new terminal', '(Windows): choco install ffmpeg', '(Windows): scoop install ffmpeg']
+    : ['(macOS): brew install ffmpeg', '(Debian/Ubuntu): sudo apt install ffmpeg'];
   for (const bin of ['ffmpeg', 'ffprobe']) { const p = Bun.which(bin); report(!!p, bin, p ?? 'not on PATH', media); }
   if (Bun.which('ffmpeg')) {
     const filters = spawnSync('ffmpeg', ['-hide_banner', '-filters'], { encoding: 'utf8' }).stdout ?? '';
@@ -1029,7 +1035,7 @@ async function cmdDoctor(_pos: string[], o: Options) {
   } catch (e) {
     report(false, 'chromium', `Playwright Chromium headless shell does not start: ${firstLine(e)}`, [
       `(any OS): ${CLI} doctor --install`,
-      `(Debian/Ubuntu, missing system libraries): cd ${shq(DEPS)} && sudo ${shq(process.execPath)} x playwright install-deps chromium-headless-shell`]);
+      ...win ? [] : [`(Debian/Ubuntu, missing system libraries): cd ${shq(DEPS)} && sudo ${shq(process.execPath)} x playwright install-deps chromium-headless-shell`]]);
   }
   try {
     fishKey();
@@ -1047,7 +1053,7 @@ async function cmdDoctor(_pos: string[], o: Options) {
   if (failed) process.exit(1);
 }
 
-const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>)
+const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>; Windows cmd or PowerShell: <skill>\\scripts\\kinesis.cmd <command>)
   help
   doctor [--install]
   init <slug|workdir> --title "Title" [--plain]

@@ -53,10 +53,16 @@ const walk = (dir: string) => {
 walk(skills);
 
 // gh skill and Codex copies drop the launcher's execute bit, so docs must run it through sh.
+// The Windows launcher is <skill>\scripts\kinesis.cmd: backslashes, and never the extensionless sh script.
 const docs = ['README.md', 'AGENTS.md', 'skills/kinesis/SKILL.md', ...fs.readdirSync(path.join(skills, 'kinesis', 'references')).map(f => `skills/kinesis/references/${f}`)];
 for (const rel of docs) {
-  read(rel).split('\n').forEach((l, i) => { if (/(?<!sh )<skill>\/scripts\/kinesis /.test(l)) fail(`${rel}:${i + 1}: run the launcher as sh <skill>/scripts/kinesis`); });
+  read(rel).split('\n').forEach((l, i) => {
+    if (/(?<!sh )<skill>\/scripts\/kinesis /.test(l)) fail(`${rel}:${i + 1}: run the launcher as sh <skill>/scripts/kinesis`);
+    if (/<skill>\/scripts\/kinesis\.cmd|<skill>\\scripts\\kinesis(?![.\w])/.test(l)) fail(`${rel}:${i + 1}: on Windows run the launcher as <skill>\\scripts\\kinesis.cmd`);
+  });
 }
+// cmd misreads labels in a batch file with bare LF line endings; .gitattributes checks kinesis.cmd out with CRLF.
+if (/(?<!\r)\n/.test(read('skills/kinesis/scripts/kinesis.cmd'))) fail('skills/kinesis/scripts/kinesis.cmd: needs CRLF line endings');
 
 if (errors.length) {
   console.error(errors.map(e => `FAIL ${e}`).join('\n'));

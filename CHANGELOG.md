@@ -12,6 +12,7 @@
 - Add `.antigravity-plugin/plugin.json`, so `agy plugin install https://github.com/mgpai22/kinesis` installs kinesis for the Antigravity CLI and App, and document `~/.gemini/config/skills` for the IDE.
 - Add CI and `dev/check-skill.ts`: frontmatter, one version everywhere, and a typecheck.
 - Remove `install-skill`; the clone path no longer goes into SKILL.md.
+- Support native Windows 10/11. `scripts/kinesis.cmd` is the launcher for PowerShell and cmd: it finds Bun on `PATH` or in `%USERPROFILE%\.bun\bin`, requires 1.4.4 or later, and runs Bun with `--no-env-file --config=NUL`. Printed commands on Windows use `bun --no-env-file --config=NUL "<path>/kinesis.ts"`, which runs in PowerShell, cmd and Git Bash. The package cache defaults to `%LOCALAPPDATA%\kinesis\deps`. Renames over a busy file retry briefly, `doctor` prints winget, choco and scoop fixes, and CI runs the checks and probes on `windows-latest`.
 
 ## 0.1.0
 

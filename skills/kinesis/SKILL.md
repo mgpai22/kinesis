@@ -21,6 +21,7 @@ metadata:
 
 Bind `<skill>` to the absolute directory that holds this SKILL.md. Claude Code and Grok Build expand `${CLAUDE_SKILL_DIR}` to it; other agents show the path in the skill listing.
 Every command below is `sh <skill>/scripts/kinesis <command> <slug> [options]`. Always run it through `sh`: some installers drop the execute bit. Commands run from any directory.
+On native Windows, run `<skill>\scripts\kinesis.cmd` in its place: `& "<skill>\scripts\kinesis.cmd" doctor` in PowerShell, `"<skill>\scripts\kinesis.cmd" doctor` in cmd. Git Bash and WSL use `sh`.
 
 First run: `sh <skill>/scripts/kinesis doctor`. If any line says `FAIL`, stop and show the user the fix lines it prints. `doctor --install` installs the Chromium headless shell.
 
@@ -146,7 +147,7 @@ Use local assets only. `init` copies KaTeX and its fonts into `work/runtime/kate
 
 Every command accepts `--out DIR` or a work directory in place of the slug.
 The output root is `--out DIR`, then `$KINESIS_OUT` (`$env:KINESIS_OUT` in PowerShell), then `~/Videos/kinesis` (`%USERPROFILE%\Videos\kinesis` on Windows).
-The first command installs the CLI's packages into a cache (`~/.cache/kinesis/deps`) and needs the network.
+The first command installs the CLI's packages into a cache (`~/.cache/kinesis/deps`, or `%LOCALAPPDATA%\kinesis\deps` on Windows) and needs the network.
 
 ```text
 <root>/<slug>/

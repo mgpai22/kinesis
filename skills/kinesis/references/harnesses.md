@@ -6,7 +6,7 @@ SKILL.md uses plain words for three things your agent does with its own tools:
 - **A fresh-context subagent**: a child agent that starts with no memory of this conversation. The term audit needs one. Chapter work uses one per chapter.
 - **Send fixes back to the same subagent**: continue a chapter subagent so it keeps its chapter context.
 
-No agent runs commands from the skill directory, so always write the full path: `sh <skill>/scripts/kinesis`.
+No agent runs commands from the skill directory, so always write the full path: `sh <skill>/scripts/kinesis`, or `<skill>\scripts\kinesis.cmd` from PowerShell (with `&` before the quoted path) or cmd on native Windows.
 
 | Agent | `<skill>` comes from | Fresh-context subagent | Parallel | Send fixes back |
 |---|---|---|---|---|

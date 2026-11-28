@@ -298,20 +298,32 @@ async function cachedTake(path: string, hash: string): Promise<{ take: Take; aud
   }
 }
 
-// Replace audio/<id>.{wav,json,hash}. Everything goes to unique temps first; the old hash and json are removed
-// before the new wav lands and the hash lands last, so a crash leaves a cache miss (re-voice), never an old
-// json or hash paired with a new wav.
+// Replace audio/<id>.{wav,json,hash}. The new files go to unique temps first. The old hash, then the old json, are
+// renamed aside before the new wav lands; if the wav cannot land (on Windows a media player may hold it open), they
+// are renamed back and the old take stays whole. After the wav, the json and then the hash land. A crash at any
+// point leaves no hash or a hash matching its wav and json: a cache miss (re-voice), never a stale pairing.
 // ponytail: no lock, so two tts processes voicing one chapter at once can interleave renames; add a lock file if that happens.
-async function commitTake(path: string, audio: Buffer, take: Take, hash: string): Promise<void> {
-  const temp = `${path}.${randomUUID()}.tmp`;
+async function commitTake(path: string, audio: Buffer, take: Take, hash: string, move = renameOver): Promise<void> {
+  const temp = `${path}.${randomUUID()}.tmp`, aside: string[] = [];
   try {
     await writeFile(`${temp}.wav`, audio);
     await writeFile(`${temp}.json`, takeJson(take));
     await writeFile(`${temp}.hash`, hash + '\n');
-    await rm(`${path}.hash`, { force: true });
-    await rm(`${path}.json`, { force: true });
-    for (const ext of ['wav', 'json', 'hash']) await renameOver(`${temp}.${ext}`, `${path}.${ext}`);
-  } finally { for (const ext of ['wav', 'json', 'hash']) await rm(`${temp}.${ext}`, { force: true }); }
+    try {
+      for (const ext of ['hash', 'json']) {
+        try {
+          await move(`${path}.${ext}`, `${temp}.${ext}.old`);
+          aside.unshift(ext);
+        } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+      }
+      await move(`${temp}.wav`, `${path}.wav`);
+    } catch (error) {
+      // A restore that fails leaves the old wav without its hash or json: a cache miss.
+      for (const ext of aside) await move(`${temp}.${ext}.old`, `${path}.${ext}`).catch(() => {});
+      throw error;
+    }
+    for (const ext of ['json', 'hash']) await move(`${temp}.${ext}`, `${path}.${ext}`);
+  } finally { for (const ext of ['wav', 'json', 'hash', 'json.old', 'hash.old']) await rm(`${temp}.${ext}`, { force: true }); }
 }
 
 // Write a unique temp beside dst and rename it over dst, so a symlink planted at dst is replaced, not followed.
@@ -584,6 +596,24 @@ if (import.meta.main) {
   deepStrictEqual((await readdir(join(work, 'audio'))).sort(), ['failed']);
   deepStrictEqual((await readdir(join(work, 'audio/failed'))).sort(), ['c1.json', 'c1.wav']);
   equal((JSON.parse(await readFile(join(work, 'audio/failed/c1.json'), 'utf8')) as Take).check?.ok, false);
+  // A wav that cannot be replaced (or an old json that cannot move aside) leaves the old take whole, with no backups
+  // or temps; a normal commit then replaces all three.
+  const commits = join(work, 'commit'), at = join(commits, 'c');
+  await mkdir(commits);
+  const files = async () => Object.fromEntries(await Promise.all((await readdir(commits)).sort().map(async name => [name, await readFile(join(commits, name), 'utf8')])));
+  await commitTake(at, Buffer.from('old wav'), take, 'old');
+  const before = await files();
+  deepStrictEqual(Object.keys(before), ['c.hash', 'c.json', 'c.wav']);
+  const fresh = { ...take, source: 'new' };
+  for (const lockedDst of [`${at}.wav`, '.json.old']) {
+    await rejects(commitTake(at, Buffer.from('new wav'), fresh, 'new', async (src, dst) => {
+      if (dst.endsWith(lockedDst)) throw Object.assign(new Error('locked'), { code: 'EPERM' });
+      await renameOver(src, dst);
+    }), /locked/);
+    deepStrictEqual(await files(), before, lockedDst);
+  }
+  await commitTake(at, Buffer.from('new wav'), fresh, 'new');
+  deepStrictEqual(await files(), { 'c.hash': 'new\n', 'c.json': takeJson(fresh), 'c.wav': 'new wav' });
   await rm(work, { recursive: true });
   await rm(victim);
   console.log('tts.ts ok');

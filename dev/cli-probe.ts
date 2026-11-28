@@ -1,19 +1,20 @@
 // Offline CLI checks on throwaway work dirs: symlinked fixed outputs and runtime dirs, caption display from the
 // current script, moved cues with and without failed-voice markers, silent drafts, reserved chapter ids, music lint and own track.
 // Needs ffmpeg and Playwright Chromium.
-// Usage: bun scripts/cli-probe.ts
+// Usage: bun dev/cli-probe.ts
 import assert from 'node:assert/strict';
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fishTextHash } from '../src/tts.ts';
-import { spokenWords } from '../src/words.ts';
-import type { Storyboard } from '../src/types.ts';
+import { fishTextHash } from '../skills/kinesis/scripts/src/tts.ts';
+import { spokenWords } from '../skills/kinesis/scripts/src/words.ts';
+import type { Storyboard } from '../skills/kinesis/scripts/src/types.ts';
 
-const CLI = path.join(import.meta.dir, '..', 'kinesis.ts');
+// The sh launcher, run through sh as the docs say, so every probe also runs its Bun check and bootstrap.
+const CLI = path.join(import.meta.dir, '..', 'skills', 'kinesis', 'scripts', 'kinesis');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kinesis-cli-'));
-const cli = (...args: string[]) => spawnSync('bun', [CLI, ...args], { encoding: 'utf8' });
+const cli = (...args: string[]) => spawnSync('sh', [CLI, ...args], { encoding: 'utf8' });
 const ok = (r: SpawnSyncReturns<string>, what: string) => assert.equal(r.status, 0, `${what}\n${r.stdout}\n${r.stderr}`);
 const fails = (r: SpawnSyncReturns<string>, msg: string, what: string) => {
   assert.equal(r.status, 1, `${what} should fail\n${r.stdout}`);

@@ -80,7 +80,7 @@ export function checkTerms(work: string, sb: Storyboard): TermsResult {
   } catch (error) {
     const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT';
     result.reasons.push(missing
-      ? `Missing ${file}. Run kinesis terms ${sb.slug}, give the prompt to a fresh OMP subagent, then run kinesis terms ${sb.slug} --check.`
+      ? `Missing ${file}. Run kinesis terms ${sb.slug}, give the prompt to a fresh-context subagent, then run kinesis terms ${sb.slug} --check.`
       : `Cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`);
     return result;
   }

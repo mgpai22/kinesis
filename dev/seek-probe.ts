@@ -1,12 +1,17 @@
 // Seek purity check for runtime/runtime.js: every t must give the same computed styles in any seek order.
-// Usage: bun scripts/seek-probe.ts [path/to/runtime.js]
-import { launchChromium } from '../src/browser.ts';
+// Usage: bun dev/seek-probe.ts [path/to/runtime.js]
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type * as Playwright from 'playwright';
+import { launchChromium } from '../skills/kinesis/scripts/src/browser.ts';
 
-const runtime = path.resolve(process.argv[2] ?? path.join(import.meta.dir, '..', 'runtime', 'runtime.js'));
+const scripts = path.join(import.meta.dir, '..', 'skills', 'kinesis', 'scripts');
+// Playwright lives in the skill's node_modules, not next to this file, so resolve it from there.
+const { chromium } = createRequire(path.join(scripts, 'package.json'))('playwright') as typeof Playwright;
+const runtime = path.resolve(process.argv[2] ?? path.join(scripts, 'runtime', 'runtime.js'));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kinesis-seek-'));
 const file = path.join(dir, 'probe.html');
 fs.writeFileSync(file, `<!doctype html><html><head><meta charset="utf-8">
@@ -41,7 +46,7 @@ window.scene = V => {
 </script></body></html>`);
 
 const ids = ['a', 'b', 'c', 'd', 'k', 'lazy', 'pkt', 'lib', 'h', 'hr', 'x', 'lbl'];
-const browser = await launchChromium();
+const browser = await launchChromium(chromium);
 const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
 // The page globals runtime.js defines; the probe page is ours, so the cast is the boundary.
 type Rt = { __CHAPTER: unknown; __ready: Promise<unknown>; __seek: (t: number) => Promise<void> };

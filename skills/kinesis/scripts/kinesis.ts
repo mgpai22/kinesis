@@ -1,7 +1,10 @@
 #!/usr/bin/env bun
 /// <reference lib="dom" />
+import { DEPS } from './bootstrap.ts';
 import type { Browser, Page } from 'playwright';
-import { spawn } from 'node:child_process';
+import type * as Playwright from 'playwright';
+import { createRequire } from 'node:module';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,6 +12,7 @@ import os from 'node:os';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { DEFAULT_MODEL, DEFAULT_TONE, DEFAULT_VOICE, type Chapter, type Storyboard, type Take } from './src/types.ts';
+import { fishKey } from './src/env.ts';
 import { isSilent, spokenTokens } from './src/words.ts';
 import { fishTextHash, lintNarration, toFishText, voiceChapters } from './src/tts.ts';
 import { checkTerms, termPrompt } from './src/terms.ts';
@@ -46,6 +50,8 @@ const escapeHTML = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<
 const shq = (s: string) => process.platform === 'win32' ? `"${s.replaceAll('\\', '/')}"` : `'${s.replaceAll("'", `'\\''`)}'`;
 // arg names a path rather than a slug: absolute, or holding '/' (or '\\' on Windows).
 const isPathArg = (arg: string) => path.isAbsolute(arg) || arg.includes('/') || arg.includes(path.sep);
+// How to run this CLI again. sh, because installers such as gh skill copy the launcher without its execute bit.
+const CLI = `sh ${shq(path.join(HERE, 'kinesis'))}`;
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, SLUG = /^[a-z0-9][a-z0-9-]{0,99}$/;
 // Chapter ids that would name a file the CLI writes for itself (audit/<mode>/report.json, audio/score-<key>.wav).
 const RESERVED = ['out', 'seg', 'final', 'draft', 'audio', 'failed', 'report'], RESERVED_RE = /^score-[0-9a-f]{16}$/;
@@ -73,7 +79,7 @@ const option = (o: Options, key: string): string | undefined => {
 };
 function parseArgs(argv: string[]) {
   const pos: string[] = [], o: Options = {};
-  const flags: Record<string, true> = { plain: true, force: true, 'skip-audit': true, 'no-check': true, check: true, 'no-stitch': true, final: true, keep: true };
+  const flags: Record<string, true> = { plain: true, force: true, 'skip-audit': true, 'no-check': true, check: true, 'no-stitch': true, final: true, keep: true, install: true };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (!a.startsWith('--')) { pos.push(a); continue; }
@@ -295,10 +301,13 @@ function cmdInit(pos: string[], o: Options) {
     }
     log(`CAUTION: replacing files in ${dst} with the installed runtime; local edits there are lost`);
   }
+  // putFile writes the contents into new files, so a read-only skill install (0444 sources) leaves writable copies
+  // that the next init can replace.
+  fs.mkdirSync(dst, { recursive: true });
   for (const entry of fs.readdirSync(runtime)) {
-    if (entry !== 'templates') fs.cpSync(path.join(runtime, entry), path.join(dst, entry), { recursive: true });
+    if (entry !== 'templates') putFile(path.join(dst, entry), fs.readFileSync(path.join(runtime, entry)));
   }
-  fs.cpSync(path.join(HERE, 'node_modules', 'katex', 'dist'), path.join(dst, 'katex'), { recursive: true });
+  fs.cpSync(path.join(DEPS, 'node_modules', 'katex', 'dist'), path.join(dst, 'katex'), { recursive: true });
   const sbf = path.join(work, 'storyboard.json');
   if (!fs.existsSync(sbf)) {
     const sb: Storyboard = {
@@ -331,6 +340,9 @@ function lint(sb: Storyboard) {
   const errors = lintNarration(sb);
   if (errors.length) die(errors.join('\n'));
 }
+// The recovery steps for a failed term audit, as launcher commands on the resolved work dir.
+const termsFix = (work: string) => `Run ${CLI} terms ${shq(work)}, give the prompt to a fresh-context subagent that writes terms.json, `
+  + `then run ${CLI} terms ${shq(work)} --check.`;
 function cmdTerms(pos: string[], o: Options) {
   const work = workDir(pos[1]), sb = loadSB(work);
   lint(sb);
@@ -339,7 +351,7 @@ function cmdTerms(pos: string[], o: Options) {
     putFile(path.join(work, 'terms-report.json'), JSON.stringify(report, null, 2));
     console.table({ status: report.pass ? 'PASS' : 'FAIL', words: report.words, terms: report.terms,
       properNouns: report.properNouns, wordsPerTerm: report.wordsPerTerm, stale: report.stale });
-    if (!report.pass) die(report.reasons.join('\n'));
+    if (!report.pass) die(`${report.reasons.join('\n')}\n${termsFix(work)}`);
     return;
   }
   const file = path.join(work, 'terms-prompt.md');
@@ -351,7 +363,7 @@ async function cmdTts(pos: string[], o: Options) {
   lint(sb);
   if (!o['skip-audit']) {
     const report = checkTerms(work, sb);
-    if (!report.pass) die(`${report.reasons.join('\n')}\nRun kinesis terms ${pos[1]} and complete terms.json, then run terms --check.`);
+    if (!report.pass) die(`${report.reasons.join('\n')}\n${termsFix(work)}`);
   }
   under(work, 'audio', 'failed');
   await voiceChapters(work, sb, { force: !!o.force, model: option(o, 'model'), voice: option(o, 'voice'), check: !o['no-check'] }, log);
@@ -364,7 +376,9 @@ async function cmdTts(pos: string[], o: Options) {
 
 // ---------------- render ----------------
 async function launch() {
-  return launchChromium(['--force-color-profile=srgb', '--disable-lcd-text', '--font-render-hinting=none']);
+  // Loaded from the dependency cache by absolute path, after bootstrap.ts has installed it.
+  const { chromium } = createRequire(path.join(DEPS, 'package.json'))('playwright') as typeof Playwright;
+  return launchChromium(chromium, ['--force-color-profile=srgb', '--disable-lcd-text', '--font-render-hinting=none']);
 }
 async function openScene(browser: Browser, work: string, sb: Storyboard, T: Timeline, ch: TimedChapter, w: number, h: number, errors: string[]) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
@@ -555,7 +569,7 @@ async function stitch(work: string, sb: Storyboard, mode: 'draft' | 'final', pro
     else if (r.m.fps !== prof.fps || r.m.w !== prof.w || r.m.h !== prof.h || r.m.data !== dataHash(sb, T, c)) stale.push(c.id);
     else { clips[c.id] = r.file; errors.push(...r.m.errors); }
   }
-  const again = (ids: string[]) => `render ${shq(work)}${mode === 'final' ? ' --final' : ''} --fps ${prof.fps} --res ${prof.w}x${prof.h} --only ${ids.join(',')} --no-stitch`;
+  const again = (ids: string[]) => `${CLI} render ${shq(work)}${mode === 'final' ? ' --final' : ''} --fps ${prof.fps} --res ${prof.w}x${prof.h} --only ${ids.join(',')} --no-stitch`;
   if (missing.length) die(`not rendered yet: ${missing.join(', ')} (${again(missing)})`);
   if (stale.length) die(`stale clips (timing, cues, words or resolution changed since render): ${stale.join(', ')} (${again(stale)})`);
   putFile(path.join(outDir, 'errors.json'), JSON.stringify(errors, null, 2));
@@ -961,7 +975,6 @@ function cmdBrief(pos: string[], o: Options) {
   const first = (s: string) => (plainText(s).match(/^[^.?!]*[.?!]/) || [plainText(s)])[0];
   const last = (s: string) => { const m = plainText(s).match(/[^.?!]*[.?!]/g) || [plainText(s)]; return m.slice(-2).join(' ').trim(); };
   const kit = fs.existsSync(path.join(work, 'scenes')) ? fs.readdirSync(path.join(work, 'scenes')).filter(f => /\.(js|css)$/.test(f)) : [];
-  const VIS = `bun ${shq(path.join(HERE, 'kinesis.ts'))}`;
   const slug = shq(work);
   let md = '';
   for (const id of ids) {
@@ -980,16 +993,63 @@ function cmdBrief(pos: string[], o: Options) {
     md += prev ? `- before: ${prev.id} · ${prev.title}: ends with "${last(prev.text)}"${prev.visual ? `; visual: ${prev.visual.slice(0, 220)}` : ''}\n` : '- this is the first chapter\n';
     md += next ? `- after: ${next.id} · ${next.title}: starts with "${first(next.text)}"\n\n` : '- this is the last chapter\n\n';
     md += `## Your loop (run only these; never \`tts\`, \`stitch\`, \`final\`, or edit storyboard.json)\n`;
-    md += `\`\`\`\n${VIS} frame ${slug} ${c.id} ${[0.2, 0.5, 0.85].map(f => (f * c.D).toFixed(1)).join(' ')}\n`;
-    md += `${VIS} render ${slug} --only ${c.id} --no-stitch --jobs 2\n${VIS} audit ${slug} --only ${c.id} --jobs 1\n\`\`\`\n`;
+    md += `\`\`\`\n${CLI} frame ${slug} ${c.id} ${[0.2, 0.5, 0.85].map(f => (f * c.D).toFixed(1)).join(' ')}\n`;
+    md += `${CLI} render ${slug} --only ${c.id} --no-stitch --jobs 2\n${CLI} audit ${slug} --only ${c.id} --jobs 1\n\`\`\`\n`;
     md += `Audit image: ${path.join(work, 'audit', 'draft', c.id + '.png')}\n\n`;
   }
   if (o.file) { fs.writeFileSync(option(o, 'file')!, md, 'utf8'); log(`brief -> ${o.file}`); } else process.stdout.write(md);
 }
 
+// ---------------- doctor ----------------
+// One line per check; fix commands follow each FAIL. Never prints the Fish key and never calls TTS.
+async function cmdDoctor(_pos: string[], o: Options) {
+  let failed = false;
+  const report = (ok: boolean, check: string, detail: string, fixes: string[] = []) => {
+    console.log(`${ok ? 'ok' : 'FAIL'} ${check}: ${detail}`);
+    if (!ok) { failed = true; for (const f of fixes) console.log(`  fix ${f}`); }
+  };
+  const firstLine = (e: unknown) => (e instanceof Error ? e.message : String(e)).split('\n').find(l => l.trim())?.trim() ?? 'unknown error';
+  const [major = 0, minor = 0, patch = 0] = Bun.version.split('.').map(n => parseInt(n, 10));
+  report(major * 1e6 + minor * 1e3 + patch >= 1004004, 'bun', `${Bun.version} (needs >= 1.4.4)`, ['(any OS): bun upgrade']);
+  const media = ['(macOS): brew install ffmpeg', '(Debian/Ubuntu): sudo apt install ffmpeg'];
+  for (const bin of ['ffmpeg', 'ffprobe']) { const p = Bun.which(bin); report(!!p, bin, p ?? 'not on PATH', media); }
+  if (Bun.which('ffmpeg')) {
+    const filters = spawnSync('ffmpeg', ['-hide_banner', '-filters'], { encoding: 'utf8' }).stdout ?? '';
+    const ok = /^\s*\S+\s+subtitles\s/m.test(filters);
+    report(ok, 'ffmpeg subtitles filter', ok ? 'present (libass)' : 'missing: this ffmpeg was built without libass', media);
+  }
+  if (o.install) {
+    console.log('[kinesis] bunx playwright install chromium-headless-shell');
+    spawnSync(process.execPath, ['x', 'playwright', 'install', 'chromium-headless-shell'], { cwd: DEPS, stdio: ['ignore', 2, 2] });
+  }
+  try {
+    const browser = await launch();
+    report(true, 'chromium', `Playwright headless shell ${browser.version()}`);
+    await browser.close();
+  } catch (e) {
+    report(false, 'chromium', `Playwright Chromium headless shell does not start: ${firstLine(e)}`, [
+      `(any OS): ${CLI} doctor --install`,
+      `(Debian/Ubuntu, missing system libraries): cd ${shq(DEPS)} && sudo ${shq(process.execPath)} x playwright install-deps chromium-headless-shell`]);
+  }
+  try {
+    fishKey();
+    report(true, 'FISH_API_KEY', process.env.FISH_API_KEY?.trim() ? 'set in the environment' : 'set in ~/.config/kinesis/env');
+  } catch (e) {
+    report(false, 'FISH_API_KEY', firstLine(e), ['(any OS): get a key at https://fish.audio/app/api-keys, then export FISH_API_KEY or write FISH_API_KEY=... to ~/.config/kinesis/env']);
+  }
+  try {
+    // An unauthenticated HEAD: proves the host answers without sending the key or spending credits.
+    const r = await fetch('https://api.fish.audio', { method: 'HEAD', signal: AbortSignal.timeout(8000) });
+    report(true, 'api.fish.audio', `reachable (HTTP ${r.status}, no key sent)`);
+  } catch (e) {
+    report(false, 'api.fish.audio', `unreachable: ${firstLine(e)}`, ['(any OS): check the network, proxy or firewall for https://api.fish.audio']);
+  }
+  if (failed) process.exit(1);
+}
 
-const HELP = `kinesis
+const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>)
   help
+  doctor [--install]
   init <slug|workdir> --title "Title" [--plain]
   scaffold <slug>
   terms <slug> [--check]
@@ -1010,13 +1070,15 @@ KINESIS_JOBS sets worker count. Default style: 3blue. --plain selects plain.
 final takes no partial flags (--only, --no-stitch, --skip-audit, --no-check) and publishes only
 after every chapter renders without scene errors and has an audit result.
 CAUTION: final replaces published outputs and removes work and draft unless --keep.
+doctor checks Bun, ffmpeg/ffprobe with libass, Playwright Chromium, FISH_API_KEY and api.fish.audio;
+exit 1 on any FAIL. --install first downloads the Chromium headless shell.
 `;
 if (import.meta.main) {
   const { pos, o } = parseArgs(process.argv.slice(2));
   outputRoot = option(o, 'out');
   const cmds: Record<string, (pos: string[], o: Options) => void | Promise<void>> = {
     init: cmdInit, scaffold: cmdScaffold, terms: cmdTerms, tts: cmdTts, frame: cmdFrame,
-    storyboard: cmdStoryboard, render: cmdRender, stitch: cmdStitch, audit: cmdAudit, final: cmdFinal, brief: cmdBrief,
+    storyboard: cmdStoryboard, render: cmdRender, stitch: cmdStitch, audit: cmdAudit, final: cmdFinal, brief: cmdBrief, doctor: cmdDoctor,
   };
   const fn = cmds[pos[0] || 'help'];
   if (!fn) { console.log(HELP); process.exit(pos[0] && pos[0] !== 'help' ? 1 : 0); }

@@ -1,18 +1,32 @@
 ---
 name: kinesis
 description: >
-  Make, visualise, or animate an explainer video of a concept, algorithm, or
-  agent's work. Use when the user asks for a narrated educational video or
-  /kinesis. Build timed HTML scenes, Fish Audio narration, captions, and music,
-  then render and audit a 1080p video. The default look is 3Blue1Brown-inspired.
-argument-hint: "<concept> [--plain]"
+  Make, visualise, or animate a narrated explainer video of a concept,
+  algorithm, system, or agent's work. Use when the user asks for an explainer
+  video, an educational or teaching video, an animated explanation, a
+  3Blue1Brown-style video, or types /kinesis. Builds timed HTML scenes, Fish
+  Audio narration, captions, and music, then renders, audits, and publishes a
+  1080p MP4. The default look is 3Blue1Brown-inspired; pass --plain for
+  diagrams of systems or agents.
+license: MIT
+compatibility: >
+  Needs Bun 1.4.4 or later, ffmpeg and ffprobe on PATH built with libass, a
+  Fish Audio API key with API balance, and network access (first-run package
+  and Chromium install, Fish Audio). Linux, macOS, WSL, or Windows 10/11.
+metadata:
+  version: "0.2.0"
 ---
 
 # kinesis
 
-Run the CLI with `bun ~/dev/kinesis/kinesis.ts <command> <slug> [options]`.
+Bind `<skill>` to the absolute directory that holds this SKILL.md. Claude Code and Grok Build expand `${CLAUDE_SKILL_DIR}` to it; other agents show the path in the skill listing.
+Every command below is `sh <skill>/scripts/kinesis <command> <slug> [options]`. Always run it through `sh`: some installers drop the execute bit. Commands run from any directory.
+
+First run: `sh <skill>/scripts/kinesis doctor`. If any line says `FAIL`, stop and show the user the fix lines it prints. `doctor --install` installs the Chromium headless shell.
+
 Read [teaching.md](references/teaching.md) for the thirteen teaching rules and their audit.
 Read [scenes.md](references/scenes.md) for the runtime API and [3blue.md](references/3blue.md) for the default math style.
+Read [harnesses.md](references/harnesses.md) for how your agent runs subagents.
 Use `--plain` at `init` for diagrams of systems or agents.
 
 ## Workflow
@@ -22,13 +36,12 @@ On Windows, ask the user to close the video in any player before `final` or `ren
 
 1. **Understand.** Choose the learner's question, the concrete example, and the ideas needed to answer it. Verify uncertain claims.
 2. **Storyboard.** Run `init <slug> --title "Title"`, then edit `work/storyboard.json`. Use strict JSON, one idea per chapter.
-3. **Audit terms.** Run `terms <slug>`. Give `work/terms-prompt.md` to a fresh-context subagent through the OMP `task` tool. It writes `work/terms.json`. Run `terms <slug> --check`. Fix the script and repeat with a fresh subagent until PASS. This gate requires at least 150 spoken words per introduced term and at most three proper nouns. Narration changes invalidate the audit.
+3. **Audit terms.** Run `terms <slug>`. Give `work/terms-prompt.md` to a fresh-context subagent. It writes `work/terms.json`. Run `terms <slug> --check`. Fix the script and repeat with a fresh subagent until PASS. This gate requires at least 150 spoken words per introduced term and at most three proper nouns. Narration changes invalidate the audit.
 4. **Build scenes.** Run `scaffold <slug>`, then edit each scene. Keep one focal point and leave the caption area below y=930 clear.
 5. **Voice.** Run `tts <slug>`. This lints narration, checks the term gate, voices changed chapters, and writes word times and cues. Use `V.cue('name', fallback)` to time motion. `render` and `frame` refuse a take whose narration changed since the last `tts` run; run `tts` again.
 6. **Review drafts.** Run `frame <slug> <id> <times…>`, `render <slug>`, then `audit <slug>`. Read the frame and audit PNGs. Watch the draft. Fix sync, static stretches, abrupt jumps, busy motion, caption overlap, and scene errors. Repeat. Apply the teaching audit too. `stitch` refuses clips whose timing, cues, words, or resolution changed, and prints the `render` command that redoes them.
 7. **Finish.** Run `final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]` only after the draft passes review. It refuses `--only`, `--no-stitch`, `--skip-audit`, and `--no-check`. It publishes nothing if a scene errors, a take is missing, or a chapter has no audit result.
 8. **Report.** Give the final path, duration, chapter timestamps, and any intentional audit flags.
-
 
 ## Storyboard and narration
 
@@ -71,26 +84,39 @@ The scene path is relative to `work/` and must stay inside `work/scenes/`, symli
 - Fish fills pauses with breath bursts that sound like panting and are as loud as speech. `tts` silences the gaps between timed words. Word times can be 0.3 s off, so a breath within 0.3 s of a word stays.
 - Captions keep the narration's punctuation.
 - Unchanged takes are cached. `--force` revoices all chapters. After script edits, repeat the term audit before `tts`.
-- Music is on by default and ducks beneath speech. Set `"music": {"enabled": false}` to disable it, or adjust `music.volume` from `0.42`.
-- Each video gets its own music. `music.seed` (an integer, default from the slug) picks the key, chords, figure, tempo, and piano sound; the same storyboard gives the same music. Set a chapter `"mood"` to `calm`, `curious`, `tense`, or `resolve` to fit what the chapter does; chapters without one use `music.mood` (default `calm`). The key stays the same for the whole video, and moods crossfade over 2 s at chapter boundaries.
-- To use your own track, set `music.file` to an audio file (relative to `work/` or absolute). It loops or is cut to the video length, fades in and out, and ducks like the score. Moods and seed are then ignored.
 
-## Chapter agents
+### Music
 
-For more than four chapters, use the OMP `task` tool with one subagent per chapter, all in one `tasks[]` batch.
+Music is on by default and ducks beneath speech. Each video gets its own score; the same storyboard gives the same music. Set these in `storyboard.json`:
+
+| Field | Default | Effect |
+|---|---|---|
+| `music.enabled` | `true` | `false` turns music off |
+| `music.volume` | `0.42` | music level before ducking |
+| `music.seed` | slug hash | integer; picks key, chords, figure, tempo, and piano sound |
+| `music.mood` | `calm` | mood for chapters without their own |
+| chapter `mood` | `music.mood` | `calm`, `curious`, `tense`, or `resolve`; fits what the chapter does |
+| `music.file` | none | your own track, relative to `work/` or absolute |
+
+- The key stays the same for the whole video, and moods crossfade over 2 s at chapter boundaries.
+- `music.file` loops or is cut to the video length, fades in and out, and ducks like the score. Moods and seed are then ignored.
+
+## Chapter subagents
+
+For more than four chapters, give each chapter to its own fresh-context subagent. Run them in parallel if your agent supports it, else one after another. Without subagents, do the chapters yourself in order.
 The main agent owns narration, the term gate, the shared palette or `scenes/kit.js`, and all full-video commands.
 Use [kit-example.js](references/kit-example.js) only if shared scene helpers are useful.
 
-Give each chapter agent:
+Give each chapter subagent:
 - The result of `brief <slug> <id> --file <path>`, its own scene path, and the reference scene.
-- `references/scenes.md`, `references/3blue.md`, and `references/teaching.md`.
+- `references/scenes.md`, `references/3blue.md`, and `references/teaching.md`, and the `<skill>` path.
 - Permission to edit only its scene. Never edit the storyboard or shared kit. Never run `tts`, `stitch`, or `final`.
 - The loop `frame` → `render --only <id> --no-stitch --jobs 1` → `audit --only <id> --jobs 1`, then read the PNG.
 - A request for remaining audit flags and exact proposed narration changes.
 
-Send fixes back to the same agent with `write` to `agent://<id>`. Keep its chapter context.
+Send fixes back to the same subagent, so it keeps its chapter context. If your agent cannot message a finished subagent, start a new one with the brief and the fix.
 The main agent applies narration changes, repeats the term gate, and reruns `tts`.
-After chapter agents finish, run the full render, audit, and storyboard.
+After chapter subagents finish, run the full render, audit, and storyboard.
 Use `--jobs N`, `--seg S`, or the `KINESIS_JOBS` environment variable to limit compute workers.
 
 ## Scene rules
@@ -105,6 +131,7 @@ Use local assets only. `init` copies KaTeX and its fonts into `work/runtime/kate
 
 | Command | Purpose |
 |---|---|
+| `doctor [--install]` | Check Bun, ffmpeg, Chromium, the Fish key, and Fish reachability |
 | `init <slug\|workdir> --title "…" [--plain]` | Create the storyboard and local runtime |
 | `terms <slug>` / `terms <slug> --check` | Prepare the fresh-context term audit / enforce it |
 | `scaffold <slug>` | Create one starter scene per chapter |
@@ -119,6 +146,7 @@ Use local assets only. `init` copies KaTeX and its fonts into `work/runtime/kate
 
 Every command accepts `--out DIR` or a work directory in place of the slug.
 The output root is `--out DIR`, then `$KINESIS_OUT` (`$env:KINESIS_OUT` in PowerShell), then `~/Videos/kinesis` (`%USERPROFILE%\Videos\kinesis` on Windows).
+The first command installs the CLI's packages into a cache (`~/.cache/kinesis/deps`) and needs the network.
 
 ```text
 <root>/<slug>/
@@ -131,4 +159,4 @@ The output root is `--out DIR`, then `$KINESIS_OUT` (`$env:KINESIS_OUT` in Power
 ```
 
 Give paths under this root when the user reviews drafts or final outputs.
-If Chromium is missing, run `bunx playwright install chromium-headless-shell` from `~/dev/kinesis`.
+If Chromium is missing, run `sh <skill>/scripts/kinesis doctor --install`.

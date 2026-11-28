@@ -292,10 +292,11 @@ function cueTimes(cueAt: Record<string, number>, words: readonly TakeWord[]): Re
 const takeJson = (take: Take) => JSON.stringify(take, null, 2) + '\n';
 
 // Takes in work/audio/. Every take is written once into its own generation folder, <id>/<gen>/ (take.wav and
-// take.json), and never changed. The pointer <id>.take ({gen, hash}) names the live generation; renaming a new pointer
-// over it is the only commit, so a reader that resolved a pointer keeps a whole take. A failed take is its own
-// generation in <id>/failed/<gen>/, and <id>.failed names the latest; render refuses a chapter whose failed pointer
-// is newer than its take pointer. Generation names sort by creation time. Writers hold <id>.lock, a folder.
+// take.json), and never changed; once replaced it gains <gen>/retired. The pointer <id>.take ({gen, hash}) names the
+// live generation; renaming a new pointer over it is the only commit, so a reader that resolved a pointer keeps a
+// whole take. A failed take is its own generation in <id>/failed/<gen>/, and <id>.failed names the latest; render
+// refuses a chapter whose failed pointer is newer than its take pointer. Generation names sort by creation time.
+// Writers hold <id>.lock, a folder.
 interface Pointer { gen: string; hash: string }
 const GEN = /^\d{13}-[0-9a-f]{8}$/;
 const missing = (e: unknown) => (e as NodeJS.ErrnoException)?.code === 'ENOENT';
@@ -373,21 +374,32 @@ async function locked<T>(lock: string, log: (...a: unknown[]) => void, fn: () =>
 }
 
 // Write a new generation of chapter `id` (audio: wav bytes, or a committed wav to link) and point <id>.<kind> at it.
-// Before the pointer swap nothing visible changes and the partial generation is removed; after it, old generations
-// go: a take once it has not been live for an hour (a stitch that resolved an older pointer keeps its files that long),
-// and every failed take but the newest 3. A passing take also removes <id>.failed.
+// Before the pointer swap nothing visible changes and the partial generation is removed. After it, the take that was
+// live gets <gen>/retired, the time it stopped being live, and old generations go: a retired take an hour after that
+// time (a stitch that resolved an older pointer keeps its files that long), a take never committed (no record, not
+// live) an hour after it was named (its writer held the lock, so none is still writing it), and every failed take but
+// the newest 3. A take whose record cannot be read is kept. A passing take also removes <id>.failed.
 const KEEP_MS = 60 * 60_000;
+async function expired(dir: string, name: string): Promise<boolean> {
+  let since: number;
+  try { since = Date.parse((await readFile(join(dir, 'retired'), 'utf8')).trim()); } catch (e) { if (!missing(e)) return false; since = Number(name.slice(0, 13)); }
+  return Date.now() - since > KEEP_MS;   // NaN (an unreadable record) keeps it
+}
 async function commit(audio: string, id: string, kind: 'take' | 'failed', data: Buffer | string, take: Take, hash: string, log: (...a: unknown[]) => void): Promise<void> {
   const parent = kind === 'take' ? join(audio, id) : join(audio, id, 'failed'), pointer = join(audio, `${id}.${kind}`);
+  const prev = kind === 'take' ? readPointer(pointer)?.gen : undefined;
   // Names sort by creation time (zero-padded milliseconds, then random hex), and a new name always sorts after both
   // pointers, so a failure and a take written in the same millisecond still compare in the order they happened.
   const ms = Math.max(Date.now(), ...['take', 'failed'].map(k => Number(readPointer(join(audio, `${id}.${k}`))?.gen.slice(0, 13) ?? -1) + 1));
   const gen = `${String(ms).padStart(13, '0')}-${randomUUID().slice(0, 8)}`, dir = join(parent, gen), wav = join(dir, 'take.wav');
   let made = false, swapped = false;
   try {
-    await mkdir(parent, { recursive: true });
-    // mkdir follows a planted symlink; refuse one, so nothing is written outside audio/. The generation itself is new.
-    for (const folder of new Set([join(audio, id), parent])) if (!(await lstat(folder)).isDirectory()) throw notFolder(folder);
+    // A plain mkdir never follows a symlink planted at its own path, and lstat refuses one, so nothing is written
+    // outside audio/. The generation itself is new.
+    for (const folder of new Set([audio, join(audio, id), parent])) {
+      await mkdir(folder).catch(e => { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; });
+      if (!(await lstat(folder)).isDirectory()) throw notFolder(folder);
+    }
     fault('gen');
     await mkdir(dir);
     made = true;
@@ -402,12 +414,12 @@ async function commit(audio: string, id: string, kind: 'take' | 'failed', data: 
   } finally {
     if (made && !swapped) await tidy(log, `remove partial take ${dir}`, () => rm(dir, { recursive: true, force: true }));
   }
+  if (prev) await tidy(log, `record retirement of ${join(parent, prev)}`, () => putFile(join(parent, prev, 'retired'), new Date(Date.now()).toISOString() + '\n'));
   if (kind === 'take') await tidy(log, `remove ${id}.failed`, () => rm(join(audio, `${id}.failed`), { force: true }));
   let gens: string[] = [];
   await tidy(log, `list ${parent}`, async () => { gens = (await readdir(parent)).filter(name => GEN.test(name)).sort(); });
-  // A take stopped being live when the next generation was named.
   for (const [i, name] of gens.entries()) {
-    const old = kind === 'failed' ? i < gens.length - 3 : name !== gen && i + 1 < gens.length && Date.now() - Number(gens[i + 1]!.slice(0, 13)) > KEEP_MS;
+    const old = kind === 'failed' ? i < gens.length - 3 : name !== gen && await expired(join(parent, name), name);
     if (old) await tidy(log, `remove old take ${join(parent, name)}`, () => rm(join(parent, name), { recursive: true, force: true }));
   }
 }
@@ -432,6 +444,7 @@ export async function voiceChapters(work: string, sb: Storyboard, opts: { force?
   if (errors.length) throw new Error(errors.join('\n'));
   const directory = join(work, 'audio');
   await mkdir(directory, { recursive: true });
+  if (!(await lstat(directory)).isDirectory()) throw notFolder(directory);   // before any lock is made in it
   const model = opts.model ?? sb.model ?? DEFAULT_MODEL;
   const voice = opts.voice ?? sb.voice ?? DEFAULT_VOICE;
   const tone = sb.tone ?? DEFAULT_TONE;
@@ -726,6 +739,18 @@ if (import.meta.main) {
   await voiceChapters(work, storyboard(moved), { force: true }, quiet);
   Date.now = realNow;
   deepStrictEqual(await gens(), [third, liveTake(moved).gen]);
+  // An orphan named after the live take (a commit that stopped before its swap) never shortens the live take's hour:
+  // one replacement over an hour after the orphan was named removes the orphan and keeps the take it replaced.
+  const replaced = liveTake(moved), replacedWav = await readFile(replaced.wav);
+  fault = s => { if (s === 'pointer' || s.startsWith('tidy remove partial')) throw new Error(`fault at ${s}`); };
+  await rejects(voiceChapters(work, storyboard(moved), { force: true }, quiet), /fault at pointer/);
+  fault = () => {};
+  equal((await gens()).at(-1)! > replaced.gen, true);
+  Date.now = () => realNow() + 3 * KEEP_MS;
+  await voiceChapters(work, storyboard(moved), { force: true }, quiet);
+  Date.now = realNow;
+  deepStrictEqual(await gens(), [replaced.gen, liveTake(moved).gen]);
+  deepStrictEqual(await readFile(replaced.wav), replacedWav);
 
   // A commit between readTake's two pointer reads (old take with a newer failure, then a passing commit swaps the take
   // and removes the failure) yields the new take, never the old one as live.

@@ -179,6 +179,21 @@ device(cli('init', path.join(root, 'con-title', 'work'), '--title', 'CON.mp4'), 
   assert.deepEqual(fs.readdirSync(outside), [], 'tts wrote a failed take through audio/c1/failed');
 }
 
+// tts refuses an audio/ that points outside work/ even when audio/c1/failed links back inside it. A regression commits
+// the cached take (cue moved, --no-check) outside work/ without a Fish call.
+{
+  const { work, sb } = project('audio-escape', [{ id: 'c1', narration: 'one {a} two three.' }]);
+  take(work, sb, 'c1', '{a} one two three.', []);
+  const outside = path.join(root, 'audio-escape', 'outside'), inside = path.join(work, 'inside');
+  fs.renameSync(path.join(work, 'audio'), outside);
+  fs.symlinkSync(outside, path.join(work, 'audio'), dirLink);
+  fs.mkdirSync(inside);
+  fs.symlinkSync(inside, path.join(outside, 'c1', 'failed'), dirLink);
+  const list = () => [fs.readdirSync(outside).sort(), fs.readdirSync(path.join(outside, 'c1')).sort()], seen = list();
+  fails(run(['tts', work, '--skip-audit', '--no-check']), 'resolves outside', 'escaped audio/ with a leaf back inside');
+  assert.deepEqual(list(), seen, 'tts wrote through an escaped audio/');
+}
+
 // A take counts only through its pointer: a generation with no pointer, or a pointer with the wrong hash (a commit
 // that stopped before the swap), stops render and frame; the matching pointer lets them run.
 {

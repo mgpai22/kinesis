@@ -1076,8 +1076,8 @@ async function cmdDoctor(_pos: string[], o: Options) {
   if (failed) process.exit(1);
 }
 
-const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>; native Windows: & '<skill>\\scripts\\kinesis.ps1' <command>
-in PowerShell, "<skill>\\scripts\\kinesis.cmd" <command> in cmd)
+const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>; native Windows: & bun --no-env-file --config=NUL
+'<skill>\\scripts\\kinesis.ts' <command> in PowerShell, "<skill>\\scripts\\kinesis.cmd" <command> in cmd)
   help
   doctor [--install]
   init <slug|workdir> --title "Title" [--plain]
@@ -1104,10 +1104,7 @@ doctor checks Bun, ffmpeg/ffprobe with libass, Playwright Chromium, FISH_API_KEY
 exit 1 on any FAIL. --install first downloads the Chromium headless shell.
 `;
 if (import.meta.main) {
-  // kinesis.ps1 passes the arguments as JSON (see there); removed so nothing kinesis starts inherits them.
-  const argv: string[] = process.env.KINESIS_ARGV ? JSON.parse(process.env.KINESIS_ARGV) : process.argv.slice(2);
-  delete process.env.KINESIS_ARGV;
-  const { pos, o } = parseArgs(argv);
+  const { pos, o } = parseArgs(process.argv.slice(2));
   outputRoot = option(o, 'out');
   const cmds: Record<string, (pos: string[], o: Options) => void | Promise<void>> = {
     init: cmdInit, scaffold: cmdScaffold, terms: cmdTerms, tts: cmdTts, frame: cmdFrame,

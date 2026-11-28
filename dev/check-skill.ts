@@ -53,17 +53,23 @@ const walk = (dir: string) => {
 walk(skills);
 
 // gh skill and Codex copies drop the launcher's execute bit, so docs must run it through sh.
-// The Windows launchers are <skill>\scripts\kinesis.ps1 and kinesis.cmd: backslashes, and never the extensionless sh script.
+// Native Windows: PowerShell runs & bun --no-env-file --config=NUL '<skill>\scripts\kinesis.ts' (printed commands put
+// Bun's full path in place of bun), cmd runs "<skill>\scripts\kinesis.cmd". Backslashes, and never the extensionless sh script.
 const docs = ['README.md', 'AGENTS.md', 'skills/kinesis/SKILL.md', ...fs.readdirSync(path.join(skills, 'kinesis', 'references')).map(f => `skills/kinesis/references/${f}`)];
 for (const rel of docs) {
   read(rel).split('\n').forEach((l, i) => {
-    if (/(?<!sh )<skill>\/scripts\/kinesis /.test(l)) fail(`${rel}:${i + 1}: run the launcher as sh <skill>/scripts/kinesis`);
-    if (/<skill>\/scripts\/kinesis\.(cmd|ps1)|<skill>\\scripts\\kinesis(?![.\w])/.test(l)) fail(`${rel}:${i + 1}: on Windows run <skill>\\scripts\\kinesis.ps1 or kinesis.cmd`);
+    const at = `${rel}:${i + 1}:`;
+    if (/(?<!sh )<skill>\/scripts\/kinesis /.test(l)) fail(`${at} run the launcher as sh <skill>/scripts/kinesis`);
+    if (/<skill>\/scripts\/kinesis\.|<skill>\\scripts\\kinesis(?![.\w])/.test(l)) fail(`${at} on Windows write <skill>\\scripts\\kinesis.ts or kinesis.cmd, with backslashes`);
+    if (/kinesis\.ps1/.test(l)) fail(`${at} kinesis.ps1 is gone; PowerShell runs & bun --no-env-file --config=NUL '<skill>\\scripts\\kinesis.ts'`);
+    if (/(?<!--no-env-file --config=NUL ')<skill>\\scripts\\kinesis\.ts/.test(l)) fail(`${at} write --no-env-file --config=NUL '<skill>\\scripts\\kinesis.ts'`);
+    if (/(?<!")<skill>\\scripts\\kinesis\.cmd(?!")/.test(l)) fail(`${at} write "<skill>\\scripts\\kinesis.cmd" in double quotes`);
   });
 }
 // cmd misreads labels in a batch file with bare LF line endings. gh skill writes the git blob's bytes, not a checkout,
-// so the blob itself must hold CRLF: .gitattributes marks the launchers -text, and this reads the staged blob.
-for (const rel of ['skills/kinesis/scripts/kinesis.cmd', 'skills/kinesis/scripts/kinesis.ps1']) {
+// so the blob itself must hold CRLF: .gitattributes marks the launcher -text, and this reads the staged blob.
+{
+  const rel = 'skills/kinesis/scripts/kinesis.cmd';
   const blob = Bun.spawnSync(['git', 'cat-file', 'blob', `:${rel}`], { cwd: repo }).stdout.toString();
   if (!blob || /(?<!\r)\n/.test(blob)) fail(`${rel}: the git blob needs CRLF line endings (git add it with the -text attribute)`);
   if (/(?<!\r)\n/.test(read(rel))) fail(`${rel}: needs CRLF line endings`);

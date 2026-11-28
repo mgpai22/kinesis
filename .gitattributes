@@ -1,5 +1,4 @@
 * text=auto eol=lf
-# The Windows launchers keep CRLF in the git blob itself (gh skill writes blob bytes, and cmd misreads labels after bare LF).
-*.ps1 -text
+# The cmd launcher keeps CRLF in the git blob itself (gh skill writes blob bytes, and cmd misreads labels after bare LF).
 *.cmd -text
 *.png binary

@@ -1,6 +1,6 @@
 @echo off
 rem kinesis launcher for cmd: finds Bun, checks its version, runs kinesis.ts with the arguments exactly as cmd passed them.
-rem Quote any argument holding spaces or cmd special characters. PowerShell uses kinesis.ps1; Git Bash and WSL use the sh launcher kinesis.
+rem Quote any argument holding spaces or cmd special characters. PowerShell runs kinesis.ts with bun directly; Git Bash and WSL use the sh launcher kinesis.
 setlocal DisableDelayedExpansion
 set "bun="
 for %%b in (bun.exe) do set "bun=%%~$PATH:b"

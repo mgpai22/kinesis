@@ -21,7 +21,7 @@ metadata:
 
 Bind `<skill>` to the absolute directory that holds this SKILL.md; [harnesses.md](references/harnesses.md) says where your agent shows it.
 Every command below is `sh <skill>/scripts/kinesis <command> <slug> [options]`. Always run it through `sh`: some installers drop the execute bit. Commands run from any directory.
-On native Windows, run `& '<skill>\scripts\kinesis.ps1' doctor` in PowerShell, with every argument in single quotes, or `"<skill>\scripts\kinesis.cmd" doctor` in cmd. Git Bash and WSL use `sh`. On Windows, kinesis prints its own commands for PowerShell. If PowerShell refuses to run scripts, read [harnesses.md](references/harnesses.md).
+On native Windows, run `& bun --no-env-file --config=NUL '<skill>\scripts\kinesis.ts' doctor` in PowerShell, with every argument in single quotes, or `"<skill>\scripts\kinesis.cmd" doctor` in cmd. Git Bash and WSL use `sh`. On Windows, kinesis prints its own commands for PowerShell. Windows PowerShell 5.1 drops double quotes inside arguments, and cmd cannot pass `"` beside `& | < > ^`: set such a title in `storyboard.json` after `init`.
 
 First run: `sh <skill>/scripts/kinesis doctor`. If any line says `FAIL`, stop and show the user the fix lines it prints. `doctor --install` installs the Chromium headless shell.
 

@@ -13,7 +13,7 @@ import { pathToFileURL } from 'node:url';
 import { DEFAULT_MODEL, DEFAULT_TONE, DEFAULT_VOICE, type Chapter, type Storyboard, type Take } from './src/types.ts';
 import { fishKey } from './src/env.ts';
 import { isSilent, spokenTokens } from './src/words.ts';
-import { fishTextHash, lintNarration, takeHash, toFishText, voiceChapters } from './src/tts.ts';
+import { fishTextHash, lintNarration, readTake, toFishText, voiceChapters } from './src/tts.ts';
 import { checkTerms, termPrompt } from './src/terms.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
 import { launchChromium } from './src/browser.ts';
@@ -262,24 +262,20 @@ const plainText = (t: string) => spokenTokens(t).map(w => w.display).join(' ');
 function timeline(work: string, sb: Storyboard, fps: number): Timeline {
   let off = 0;
   const chs = sb.chapters.map((c, index) => {
-    const take = (ext: string) => path.join(work, 'audio', `${c.id}.${ext}`), aj = take('json'), wav = take('wav');
-    const failed = fs.existsSync(path.join(work, 'audio', 'failed', `${c.id}.json`));
-    const failedMsg = `${c.id}: last voice check failed (see audio/failed/${c.id}.json); fix the narration or run tts`;
-    let words: TimedChapter['words'] = [], cues: Record<string, number> = {}, speech = 0, hasAudio = false;
-    const voiced = !isSilent(c.text) && (failed || fs.existsSync(aj) || fs.existsSync(wav));
-    if (voiced) {
-      // A take counts only once committed: its .hash, written last, matches its json and the current narration.
-      const a = readJSON<Take>(aj), source = fishTextHash(c.text, sb.tone);
-      let mark = '';
-      try { mark = fs.readFileSync(take('hash'), 'utf8').trim(); } catch {}
-      if (!a || a.source !== source || mark !== takeHash(a.model, a.voice, source) || !fs.existsSync(wav)) {
-        die(failed ? failedMsg : `${c.id}: no committed take for the current narration; run tts`);
-      }
+    // A take counts only through its pointer, audio/<id>.take, and only while it matches its json and the current
+    // narration. The wav path resolved here is the one stitch and audit read, so a later tts commit cannot swap it.
+    const state = readTake(path.join(work, 'audio'), c.id, fishTextHash(c.text, sb.tone));
+    let words: TimedChapter['words'] = [], cues: Record<string, number> = {}, speech = 0, hasAudio = false, wav = '';
+    if (!isSilent(c.text) && state.present) {
+      if (state.failed) die(`${c.id}: last voice check failed (see ${path.relative(work, state.failed)}); fix the narration or run tts`);
+      if (!state.live) die(`${c.id}: no committed take for the current narration; run tts`);
+      const a = state.live.take;
+      wav = state.live.wav;
       // Moving a {cue} keeps the source hash; the stored cues count only while they sit where the script puts them.
       const cueAt = toFishText(c.text, sb.tone).cueAt;
       const same = Object.keys(a.cues).length === Object.keys(cueAt).length
         && Object.entries(cueAt).every(([k, i]) => a.cues[k] === (a.words[i]?.t ?? a.words.at(-1)?.end ?? 0));
-      if (!same) die(failed ? failedMsg : `${c.id}: cues changed since the last tts run; run tts`);
+      if (!same) die(`${c.id}: cues changed since the last tts run; run tts`);
       // Current script punctuation wins when its words are the take's words; older takes may hold stale display.
       const toks = spokenTokens(c.text), fresh = toks.length === a.words.length && toks.every((t, k) => t.norm === a.words[k]!.text);
       words = a.words.map((w, k) => ({ t: r3(w.t + sb.lead), text: w.text, display: fresh ? toks[k]!.display : w.display ?? w.text }));
@@ -401,7 +397,7 @@ async function cmdTts(pos: string[], o: Options) {
     const report = checkTerms(work, sb);
     if (!report.pass) die(`${report.reasons.join('\n')}\n${termsFix(work)}`);
   }
-  under(work, 'audio', 'failed');
+  for (const c of sb.chapters) under(work, 'audio', c.id);
   await voiceChapters(work, sb, { force: !!o.force, model: option(o, 'model'), voice: option(o, 'voice'), check: !o['no-check'] }, log);
   const T = timeline(work, sb, 30);
   const cuesOut = Object.fromEntries(T.chs.map(c => [c.id, { duration: r3(c.D), cues: c.cues }]));

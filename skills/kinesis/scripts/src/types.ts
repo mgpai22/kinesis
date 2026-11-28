@@ -35,7 +35,7 @@ export interface Storyboard {
   chapters: Chapter[];
 }
 
-// work/audio/<id>.json. Times are seconds from the start of that chapter's take (no lead added).
+// work/audio/<id>/<gen>/take.json. Times are seconds from the start of that chapter's take (no lead added).
 export interface TakeWord { t: number; end: number; text: string; display?: string; ambiguous?: true }   // text = norm; display = author's token (captions); ambiguous = TTS timestamps lost an occurrence of this adjacent repeat
 export interface TakeCheck { wer: number; missingCues: string[]; cueDrift: number; ok: boolean; retried: boolean }
 export interface Take {

@@ -18,6 +18,7 @@ export interface Chapter {
   keyframes?: number[];
   text: string;                 // filled by loadSB: narration joined with ' '
   mood?: Mood;                  // music mood of this chapter; default storyboard music.mood
+  plan?: string;                // hash of the plan.json entry this chapter was last written from (set by plan done)
 }
 
 export interface Storyboard {

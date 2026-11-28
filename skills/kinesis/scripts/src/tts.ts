@@ -278,6 +278,9 @@ export function fishTextHash(narration: string, tone: string): string {
   return sha1([toFishText(narration, tone).text, TAKE_VERSION]);
 }
 
+// Contents of audio/<id>.hash, the take's commit marker (written last). Render uses a take only while it matches.
+export const takeHash = (model: string, voice: string, source: string) => sha1([model, voice, source]);
+
 // A cue lands on the start of word `index`, or on the end of the last word.
 function cueTimes(cueAt: Record<string, number>, words: readonly TakeWord[]): Record<string, number> {
   const cues: Record<string, number> = Object.create(null);
@@ -302,8 +305,9 @@ async function cachedTake(path: string, hash: string): Promise<{ take: Take; aud
 // renamed aside before the new wav lands; if the wav cannot land (on Windows a media player may hold it open), the
 // json and then the hash are renamed back and the old take stays whole. A backup that cannot be renamed back is kept,
 // and so is every backup after it (never a hash without its json), and the error names them. After the wav, the json
-// and then the hash land. A crash at any point leaves no hash or a hash matching its wav and json: a cache miss
-// (re-voice), never a stale pairing.
+// and then the hash land; if either cannot, no hash is left (render refuses the half-replaced take), the old json and
+// hash backups are kept, and the error names them. A crash at any point leaves no hash or a hash matching its wav and
+// json: a cache miss (re-voice), never a stale pairing.
 // ponytail: no lock, so two tts processes voicing one chapter at once can interleave renames; add a lock file if that happens.
 async function commitTake(path: string, audio: Buffer, take: Take, hash: string, move = renameOver): Promise<void> {
   const temp = `${path}.${randomUUID()}.tmp`, aside: string[] = [], kept: string[] = [];
@@ -328,7 +332,12 @@ async function commitTake(path: string, audio: Buffer, take: Take, hash: string,
       if (kept.length) throw new Error(`Could not replace ${path}.wav (${String(error)}), then could not restore the old take (${String(restoreError)}). Kept ${kept.join(' and ')}: rename the .json.old backup to ${path}.json and the .hash.old backup to ${path}.hash, or rerun tts --force.`, { cause: error });
       throw error;
     }
-    for (const ext of ['json', 'hash']) await move(`${temp}.${ext}`, `${path}.${ext}`);
+    try {
+      for (const ext of ['json', 'hash']) await move(`${temp}.${ext}`, `${path}.${ext}`);
+    } catch (error) {
+      kept.push(...aside.map(ext => `${temp}.${ext}.old`));
+      throw new Error(`Replaced ${path}.wav but could not install its .json and .hash (${String(error)}), so the take is not committed; rerun tts.${kept.length ? ` Kept the old take's ${kept.join(' and ')}; do not rename them back, the old wav is gone.` : ''}`, { cause: error });
+    }
   } finally { for (const ext of ['wav', 'json', 'hash', 'json.old', 'hash.old']) if (!kept.includes(`${temp}.${ext}`)) await rm(`${temp}.${ext}`, { force: true }); }
 }
 
@@ -361,7 +370,7 @@ export async function voiceChapters(work: string, sb: Storyboard, opts: { force?
     const prepared = toFishText(chapter.text, tone);
     const source = fishTextHash(chapter.text, tone);
     // Moving a {cue} keeps the take: cue times and the cue check are recomputed from stored words and ASR.
-    const hash = sha1([model, voice, source]);
+    const hash = takeHash(model, voice, source);
     const path = join(directory, chapter.id);
     const cueRefs = (cues: Record<string, number>) => Object.fromEntries(Object.entries(prepared.cueAt).map(([name, index]) => [name, { index, t: cues[name]! }]));
     const cached = opts.force ? undefined : await cachedTake(path, hash);
@@ -635,6 +644,21 @@ if (import.meta.main) {
   }
   equal(message.includes('locked'), true, message);
   deepStrictEqual(await files(), before);
+  // The wav lands but the json cannot: no hash is left (render refuses the pair) and both old backups are kept and named.
+  message = '';
+  await commitTake(at, Buffer.from('new wav'), fresh, 'new', async (src, dst) => {
+    if (dst === `${at}.json`) throw Object.assign(new Error('locked'), { code: 'EPERM' });
+    await renameOver(src, dst);
+  }).catch((error: Error) => { message = error.message; });
+  const half = await files();
+  deepStrictEqual(Object.keys(half).filter(name => !name.endsWith('.old')), ['c.wav']);
+  equal(half['c.wav'], 'new wav');
+  for (const ext of ['json', 'hash']) {
+    const name = Object.keys(half).find(name => name.endsWith(`.tmp.${ext}.old`))!;
+    equal(half[name], before[`c.${ext}`]);
+    equal(message.includes(join(commits, name)), true, message);
+    await rm(join(commits, name));
+  }
   await commitTake(at, Buffer.from('new wav'), fresh, 'new');
   deepStrictEqual(await files(), { 'c.hash': 'new\n', 'c.json': takeJson(fresh), 'c.wav': 'new wav' });
   await rm(work, { recursive: true });

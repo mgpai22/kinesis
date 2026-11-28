@@ -13,7 +13,7 @@ import { pathToFileURL } from 'node:url';
 import { DEFAULT_MODEL, DEFAULT_TONE, DEFAULT_VOICE, type Chapter, type Storyboard, type Take } from './src/types.ts';
 import { fishKey } from './src/env.ts';
 import { isSilent, spokenTokens } from './src/words.ts';
-import { fishTextHash, lintNarration, toFishText, voiceChapters } from './src/tts.ts';
+import { fishTextHash, lintNarration, takeHash, toFishText, voiceChapters } from './src/tts.ts';
 import { checkTerms, termPrompt } from './src/terms.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
 import { launchChromium } from './src/browser.ts';
@@ -262,16 +262,19 @@ const plainText = (t: string) => spokenTokens(t).map(w => w.display).join(' ');
 function timeline(work: string, sb: Storyboard, fps: number): Timeline {
   let off = 0;
   const chs = sb.chapters.map((c, index) => {
-    const aj = path.join(work, 'audio', `${c.id}.json`), wav = path.join(work, 'audio', `${c.id}.wav`);
+    const take = (ext: string) => path.join(work, 'audio', `${c.id}.${ext}`), aj = take('json'), wav = take('wav');
     const failed = fs.existsSync(path.join(work, 'audio', 'failed', `${c.id}.json`));
     const failedMsg = `${c.id}: last voice check failed (see audio/failed/${c.id}.json); fix the narration or run tts`;
     let words: TimedChapter['words'] = [], cues: Record<string, number> = {}, speech = 0, hasAudio = false;
-    // After a failed voice check only a committed take (its .hash is written last) counts.
-    const take = !isSilent(c.text) && fs.existsSync(aj) && fs.existsSync(wav) && (!failed || fs.existsSync(path.join(work, 'audio', `${c.id}.hash`)));
-    if (!take && failed && !isSilent(c.text)) die(failedMsg);
-    if (take) {
-      const a = JSON.parse(fs.readFileSync(aj, 'utf8')) as Take;
-      if (a.source !== fishTextHash(c.text, sb.tone)) die(`${c.id}: narration changed since the last tts run; run tts`);
+    const voiced = !isSilent(c.text) && (failed || fs.existsSync(aj) || fs.existsSync(wav));
+    if (voiced) {
+      // A take counts only once committed: its .hash, written last, matches its json and the current narration.
+      const a = readJSON<Take>(aj), source = fishTextHash(c.text, sb.tone);
+      let mark = '';
+      try { mark = fs.readFileSync(take('hash'), 'utf8').trim(); } catch {}
+      if (!a || a.source !== source || mark !== takeHash(a.model, a.voice, source) || !fs.existsSync(wav)) {
+        die(failed ? failedMsg : `${c.id}: no committed take for the current narration; run tts`);
+      }
       // Moving a {cue} keeps the source hash; the stored cues count only while they sit where the script puts them.
       const cueAt = toFishText(c.text, sb.tone).cueAt;
       const same = Object.keys(a.cues).length === Object.keys(cueAt).length

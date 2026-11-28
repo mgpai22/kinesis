@@ -7,7 +7,7 @@ import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fishTextHash } from '../skills/kinesis/scripts/src/tts.ts';
+import { fishTextHash, takeHash } from '../skills/kinesis/scripts/src/tts.ts';
 import { spokenWords } from '../skills/kinesis/scripts/src/words.ts';
 import type { Storyboard } from '../skills/kinesis/scripts/src/types.ts';
 
@@ -41,8 +41,9 @@ function take(work: string, sb: Storyboard, id: string, recorded: string, displa
   const a = path.join(work, 'audio', id);
   fs.mkdirSync(path.dirname(a), { recursive: true });
   assert.equal(spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-t', '1.5', '-i', audio, '-ac', '1', `${a}.wav`]).status, 0);
-  fs.writeFileSync(`${a}.json`, JSON.stringify({ source: fishTextHash(recorded, sb.tone), words, cues, speech: 1.5, model: sb.model, voice: sb.voice }));
-  fs.writeFileSync(`${a}.hash`, 'fixture\n');
+  const source = fishTextHash(recorded, sb.tone);
+  fs.writeFileSync(`${a}.json`, JSON.stringify({ source, words, cues, speech: 1.5, model: sb.model, voice: sb.voice }));
+  fs.writeFileSync(`${a}.hash`, takeHash(sb.model!, sb.voice!, source) + '\n');
 }
 // Windows without Developer Mode refuses file symlinks (EPERM): plant none and return false so the caller skips its checks.
 const plant = (victim: string, ...links: string[]) => {
@@ -159,6 +160,23 @@ device(cli('init', path.join(root, 'con-title', 'work'), '--title', 'CON.mp4'), 
   moved.chapters[0]!.narration = 'one {a} two three.';
   fs.writeFileSync(f, JSON.stringify(moved));
   fails(cli('brief', work), 'last voice check failed', 'moved cue with failure marker');
+}
+
+// A take counts only with its commit marker: a json+wav pair with no .hash or a wrong one (a commit that stopped after
+// the wav) stops render and frame; the matching hash lets them run.
+{
+  const { work, sb } = project('uncommitted', [{ id: 'c1', narration: 'One two three.' }]);
+  take(work, sb, 'c1', 'One two three.', []);
+  const hash = path.join(work, 'audio', 'c1.hash'), committed = fs.readFileSync(hash, 'utf8');
+  for (const mark of [null, 'stale\n']) {
+    if (mark === null) fs.rmSync(hash); else fs.writeFileSync(hash, mark);
+    for (const args of [['render', work, '--only', 'c1', '--no-stitch', '--res', '320x180', '--fps', '10'], ['frame', work, 'c1', '0.5', '--w', '320']]) {
+      fails(cli(...args), 'c1: no committed take for the current narration; run tts', `${args[0]} with hash ${mark}`);
+    }
+  }
+  fs.writeFileSync(hash, committed);
+  ok(cli('render', work, '--only', 'c1', '--no-stitch', '--res', '320x180', '--fps', '10'), 'render with committed take');
+  ok(cli('frame', work, 'c1', '0.5', '--w', '320'), 'frame with committed take');
 }
 
 // Silent drafts (no take anywhere) encode with and without music.

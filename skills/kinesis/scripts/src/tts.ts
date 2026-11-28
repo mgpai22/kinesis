@@ -420,7 +420,16 @@ async function commit(audio: string, id: string, kind: 'take' | 'failed', data: 
   }
   if (kind === 'take') await tidy(log, `remove ${id}.failed`, () => rm(join(audio, `${id}.failed`), { force: true }));
   let gens: string[] = [];
-  await tidy(log, `list ${parent}`, async () => { gens = (await readdir(parent)).filter(name => GEN.test(name)).sort(); });
+  await tidy(log, `list ${parent}`, async () => {
+    // Only real folders: a link or junction with a generation name is skipped, never stamped, followed or removed.
+    for (const entry of await readdir(parent, { withFileTypes: true })) {
+      if (!GEN.test(entry.name)) continue;
+      const s = entry.isDirectory() && !entry.isSymbolicLink() ? await lstat(join(parent, entry.name)) : undefined;
+      if (s?.isDirectory() && !s.isSymbolicLink()) gens.push(entry.name);
+      else log(`skipped ${join(parent, entry.name)}: not a folder (a symlink?)`);
+    }
+    gens.sort();
+  });
   for (const [i, name] of gens.entries()) {
     const old = kind === 'failed' ? i < gens.length - 3 : name !== gen && await expired(join(parent, name), log);
     if (old) await tidy(log, `remove old take ${join(parent, name)}`, () => rm(join(parent, name), { recursive: true, force: true }));
@@ -813,6 +822,23 @@ if (import.meta.main) {
   heard = ['one', 'two', 'three'];
   deepStrictEqual(await readdir(elsewhere), []);
   await rm(join(audio, 'c1', 'failed'), { recursive: true });
+  await rm(elsewhere, { recursive: true });
+  // A link named like a generation, in audio/c1/ or audio/c1/failed/, is never stamped, followed or removed by GC.
+  await mkdir(elsewhere);
+  await mkdir(join(audio, 'c1', 'failed'));
+  const planted = ['', 'failed'].map(sub => join(audio, 'c1', sub, '0000000000001-00000000'));
+  for (const link of planted) await symlink(elsewhere, link, dirLink);
+  lines = [];
+  heard = ['one', 'three'];
+  for (let run = 0; run < 4; run++) await rejects(voiceChapters(work, storyboard(moved), { force: true }, quiet), /Voice check failed/);
+  heard = ['one', 'two', 'three'];
+  Date.now = () => realNow() + 10 * KEEP_MS;
+  await voiceChapters(work, storyboard(moved), { force: true }, quiet);
+  Date.now = realNow;
+  deepStrictEqual(await readdir(elsewhere), []);
+  for (const link of planted) equal((await lstat(link)).isSymbolicLink(), true, link);
+  equal(lines.filter(line => line.startsWith('skipped ')).length >= 2, true, lines.join('\n'));
+  for (const link of planted) await rm(link, { recursive: true });
   await rm(elsewhere, { recursive: true });
 
   // A lock left by a dead process is reported once stale, never taken over.

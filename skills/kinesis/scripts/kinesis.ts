@@ -45,26 +45,36 @@ const safeName = (s: string) => s.replace(/[<>:"/\\|?*\x00-\x1f]/g, '').replace(
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
 const clock = (s: number) => { s = Math.max(0, s); const m = Math.floor(s / 60); return `${m}:${String(Math.floor(s % 60)).padStart(2, '0')}`; };
 const escapeHTML = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-// A path quoted for a copy-paste command. On Windows: double quotes and forward slashes, which PowerShell, cmd,
-// Git Bash and Bun all accept (Windows paths cannot contain '"').
-const shq = (s: string) => process.platform === 'win32' ? `"${s.replaceAll('\\', '/')}"` : `'${s.replaceAll("'", `'\\''`)}'`;
-// arg names a path rather than a slug: absolute, or holding '/' (or '\\' on Windows).
-const isPathArg = (arg: string) => path.isAbsolute(arg) || arg.includes('/') || arg.includes(path.sep);
-// How to run this CLI again. sh, because installers such as gh skill copy the launcher without its execute bit.
-// On Windows the agent's shell may be PowerShell, cmd or Git Bash; this bun line runs unchanged in all three,
-// with the same flags kinesis.cmd passes (NUL: Bun maps a path ending in \NUL to the null device).
-const CLI = process.platform === 'win32' ? `bun --no-env-file --config=NUL ${shq(path.join(HERE, 'kinesis.ts'))}` : `sh ${shq(path.join(HERE, 'kinesis'))}`;
+const WIN = process.platform === 'win32';
+// An argument quoted for the shell the docs give on this platform: PowerShell on Windows, sh elsewhere. Single quotes
+// are literal in both; PowerShell also ends a quoted string at curly single quotes, so those double too.
+const shq = (s: string) => /^[\w.=-]+$/.test(s) ? s : WIN ? `'${s.replace(/['\u2018-\u201b]/g, '$&$&')}'` : `'${s.replaceAll("'", `'\\''`)}'`;
+// arg names a path rather than a slug: absolute, holding '/' (or '\\' on Windows), or drive-relative (C:demo).
+const isPathArg = (arg: string) => path.isAbsolute(arg) || arg.includes('/') || arg.includes(path.sep) || (WIN && /^[a-z]:/i.test(arg));
+// A copy-paste command that runs this CLI again. Windows: the Bun running now, with kinesis.ps1's flags (NUL: Bun maps
+// a path ending in \NUL to the null device). Elsewhere sh, because installers such as gh skill drop the execute bit.
+const cli = (...args: string[]) => [...WIN
+  ? ['&', shq(process.execPath), '--no-env-file', '--config=NUL', shq(path.join(HERE, 'kinesis.ts'))]
+  : ['sh', shq(path.join(HERE, 'kinesis'))], ...args.map(shq)].join(' ');
 const ID = /^[a-z0-9][a-z0-9-]{0,63}$/, SLUG = /^[a-z0-9][a-z0-9-]{0,99}$/;
 // Chapter ids that would name a file the CLI writes for itself (audit/<mode>/report.json, audio/score-<key>.wav).
 const RESERVED = ['out', 'seg', 'final', 'draft', 'audio', 'failed', 'report'], RESERVED_RE = /^score-[0-9a-f]{16}$/;
+// Windows opens these names, with any extension, as devices instead of files. Refused everywhere: output may be copied to Windows.
+const DEVICE = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])\s*(\..*)?$/i;
+function notDevice(name: string, what: string) {
+  if (DEVICE.test(name)) die(`${what} "${name}" is a reserved Windows device name (CON, PRN, AUX, NUL, COM0-9, LPT0-9)`);
+  return name;
+}
+// Whether p is strictly below root, comparing resolved path components exactly: no case folding, since a
+// case-sensitive directory (Linux, or NTFS with case sensitivity on) may hold both scenes and SCENES.
 function inside(root: string, p: string) {
-  const r = path.relative(root, p);
-  return !!r && r !== '..' && !r.startsWith('..' + path.sep) && !path.isAbsolute(r);
+  const parts = (x: string) => path.resolve(x).split(path.sep).filter(Boolean), a = parts(root), b = parts(p);
+  return b.length > a.length && a.every((s, i) => s === b[i]);
 }
 const lexists = (p: string) => { try { fs.lstatSync(p); return true; } catch { return false; } };
-// Real path of p, or of its deepest existing ancestor while p does not exist yet; '' for a dangling symlink.
+// Real path of p, or of its deepest existing ancestor while p does not exist yet; '' for a dangling symlink or a missing drive.
 function realExisting(p: string) {
-  while (!lexists(p)) p = path.dirname(p);
+  while (!lexists(p)) { const up = path.dirname(p); if (up === p) return ''; p = up; }
   try { return fs.realpathSync(p); } catch { return ''; }
 }
 // p, after checking that it stays inside root once every existing component (symlinks included) is resolved.
@@ -199,6 +209,8 @@ function loadSB(work: string): Storyboard {
   sb.music = { enabled: music?.enabled ?? true, volume: music?.volume ?? 0.42, seed: music?.seed, mood: music?.mood ?? 'calm', file: music?.file };
   if (sb.style !== '3blue' && sb.style !== 'plain') die('storyboard style must be 3blue or plain');
   if (typeof sb.slug !== 'string' || !SLUG.test(sb.slug)) die(`storyboard slug ${JSON.stringify(sb.slug)} must match ${SLUG}`);
+  notDevice(sb.slug, 'storyboard slug');
+  notDevice(safeName(`${sb.title}`), 'title file name');
   if (!Array.isArray(sb.chapters) || !sb.chapters.length) die('storyboard must contain at least one chapter');
   const moodError = (m: unknown, where: string) => `unknown mood ${JSON.stringify(m)} in ${where}; use ${Object.keys(MOODS).join(', ')}`;
   if (!Object.hasOwn(MOODS, sb.music.mood!)) die(moodError(sb.music.mood, 'music.mood'));
@@ -218,6 +230,7 @@ function loadSB(work: string): Storyboard {
     c.id ??= String(i + 1).padStart(2, '0');
     if (typeof c.id !== 'string' || !ID.test(c.id)) die(`chapter id ${JSON.stringify(c.id)} must match ${ID}`);
     if (RESERVED.includes(c.id) || RESERVED_RE.test(c.id)) die(`chapter id "${c.id}" is reserved (${RESERVED.join(', ')}, score-<hex>)`);
+    notDevice(c.id, 'chapter id');
     if (seen.has(c.id)) die(`duplicate chapter id "${c.id}"`);
     seen.add(c.id);
     c.scene ||= `scenes/${c.id}.html`;
@@ -291,7 +304,9 @@ function sceneTemplate(style: Storyboard['style'], ch: Chapter, n: number) {
 function cmdInit(pos: string[], o: Options) {
   const arg = pos[1] || 'concept', byPath = isPathArg(arg);
   const work = byPath ? path.resolve(arg) : slugWorkDir(slugify(arg));
-  const slug = slugify(byPath ? path.basename(path.basename(work) === 'work' ? path.dirname(work) : work) : arg);
+  const slug = notDevice(slugify(byPath ? path.basename(path.basename(work) === 'work' ? path.dirname(work) : work) : arg), 'slug');
+  const title = option(o, 'title') || slug.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+  notDevice(safeName(title), 'title file name');
   const style = o.plain ? 'plain' : '3blue';
   fs.mkdirSync(path.join(work, 'scenes'), { recursive: true });
   const runtime = path.join(HERE, 'runtime'), dst = path.join(work, 'runtime');
@@ -313,8 +328,7 @@ function cmdInit(pos: string[], o: Options) {
   const sbf = path.join(work, 'storyboard.json');
   if (!fs.existsSync(sbf)) {
     const sb: Storyboard = {
-      title: option(o, 'title') || slug.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase()),
-      slug, style, voice: DEFAULT_VOICE, model: DEFAULT_MODEL, tone: DEFAULT_TONE,
+      title, slug, style, voice: DEFAULT_VOICE, model: DEFAULT_MODEL, tone: DEFAULT_TONE,
       lead: 0.4, tail: 0.9, chrome: { chapterTitle: true, progress: true }, captions: { burn: true },
       music: { enabled: true, volume: 0.42 },
       chapters: [{ id: '01-hook', title: 'The question', scene: 'scenes/01-hook.html', visual: 'Describe what the viewer sees.',
@@ -343,8 +357,8 @@ function lint(sb: Storyboard) {
   if (errors.length) die(errors.join('\n'));
 }
 // The recovery steps for a failed term audit, as launcher commands on the resolved work dir.
-const termsFix = (work: string) => `Run ${CLI} terms ${shq(work)}, give the prompt to a fresh-context subagent that writes terms.json, `
-  + `then run ${CLI} terms ${shq(work)} --check.`;
+const termsFix = (work: string) => `Run ${cli('terms', work)}, give the prompt to a fresh-context subagent that writes terms.json, `
+  + `then run ${cli('terms', work, '--check')}.`;
 function cmdTerms(pos: string[], o: Options) {
   const work = workDir(pos[1]), sb = loadSB(work);
   lint(sb);
@@ -459,9 +473,9 @@ async function renderChapters(work: string, sb: Storyboard, T: Timeline, todo: T
     await pool(Object.values(perCh), jobs, async P => {
       const { ch, gen } = P;
       if (P.parts.length > 1) {
-        const list = path.join(segDir, `${gen}.txt`);
-        fs.writeFileSync(list, P.parts.map(f => `file '${path.basename(f)}'`).join('\n'));
-        await run('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', path.join(clipDir, `${gen}.mp4`)], { cwd: segDir });
+        // By basename from segDir: ffmpeg's concat demuxer misreads an absolute list path under a folder holding '#'.
+        fs.writeFileSync(path.join(segDir, `${gen}.txt`), P.parts.map(f => `file '${path.basename(f)}'`).join('\n'));
+        await run('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', `${gen}.txt`, '-c', 'copy', path.join(clipDir, `${gen}.mp4`)], { cwd: segDir });
       }
       commitClip(clipDir, { id: ch.id, title: ch.title, fps: prof.fps, w: prof.w, h: prof.h, frames: P.N, duration: r3(ch.D), offset: r3(ch.offset),
         cues: ch.cues, total: r3(T.total), data: dataHash(sb, T, ch), clip: `${gen}.mp4`, errors: P.errors, rendered: new Date().toISOString() });
@@ -571,7 +585,7 @@ async function stitch(work: string, sb: Storyboard, mode: 'draft' | 'final', pro
     else if (r.m.fps !== prof.fps || r.m.w !== prof.w || r.m.h !== prof.h || r.m.data !== dataHash(sb, T, c)) stale.push(c.id);
     else { clips[c.id] = r.file; errors.push(...r.m.errors); }
   }
-  const again = (ids: string[]) => `${CLI} render ${shq(work)}${mode === 'final' ? ' --final' : ''} --fps ${prof.fps} --res ${prof.w}x${prof.h} --only ${ids.join(',')} --no-stitch`;
+  const again = (ids: string[]) => cli('render', work, ...mode === 'final' ? ['--final'] : [], '--fps', `${prof.fps}`, '--res', `${prof.w}x${prof.h}`, '--only', ids.join(','), '--no-stitch');
   if (missing.length) die(`not rendered yet: ${missing.join(', ')} (${again(missing)})`);
   if (stale.length) die(`stale clips (timing, cues, words or resolution changed since render): ${stale.join(', ')} (${again(stale)})`);
   putFile(path.join(outDir, 'errors.json'), JSON.stringify(errors, null, 2));
@@ -977,7 +991,6 @@ function cmdBrief(pos: string[], o: Options) {
   const first = (s: string) => (plainText(s).match(/^[^.?!]*[.?!]/) || [plainText(s)])[0];
   const last = (s: string) => { const m = plainText(s).match(/[^.?!]*[.?!]/g) || [plainText(s)]; return m.slice(-2).join(' ').trim(); };
   const kit = fs.existsSync(path.join(work, 'scenes')) ? fs.readdirSync(path.join(work, 'scenes')).filter(f => /\.(js|css)$/.test(f)) : [];
-  const slug = shq(work);
   let md = '';
   for (const id of ids) {
     const i = T.chs.findIndex(c => c.id === id); if (i < 0) die(`no chapter ${id}`);
@@ -995,8 +1008,8 @@ function cmdBrief(pos: string[], o: Options) {
     md += prev ? `- before: ${prev.id} · ${prev.title}: ends with "${last(prev.text)}"${prev.visual ? `; visual: ${prev.visual.slice(0, 220)}` : ''}\n` : '- this is the first chapter\n';
     md += next ? `- after: ${next.id} · ${next.title}: starts with "${first(next.text)}"\n\n` : '- this is the last chapter\n\n';
     md += `## Your loop (run only these; never \`tts\`, \`stitch\`, \`final\`, or edit storyboard.json)\n`;
-    md += `\`\`\`\n${CLI} frame ${slug} ${c.id} ${[0.2, 0.5, 0.85].map(f => (f * c.D).toFixed(1)).join(' ')}\n`;
-    md += `${CLI} render ${slug} --only ${c.id} --no-stitch --jobs 2\n${CLI} audit ${slug} --only ${c.id} --jobs 1\n\`\`\`\n`;
+    md += `\`\`\`\n${cli('frame', work, c.id, ...[0.2, 0.5, 0.85].map(f => (f * c.D).toFixed(1)))}\n`;
+    md += `${cli('render', work, '--only', c.id, '--no-stitch', '--jobs', '2')}\n${cli('audit', work, '--only', c.id, '--jobs', '1')}\n\`\`\`\n`;
     md += `Audit image: ${path.join(work, 'audit', 'draft', c.id + '.png')}\n\n`;
   }
   if (o.file) { fs.writeFileSync(option(o, 'file')!, md, 'utf8'); log(`brief -> ${o.file}`); } else process.stdout.write(md);
@@ -1012,10 +1025,9 @@ async function cmdDoctor(_pos: string[], o: Options) {
   };
   const firstLine = (e: unknown) => (e instanceof Error ? e.message : String(e)).split('\n').find(l => l.trim())?.trim() ?? 'unknown error';
   const [major = 0, minor = 0, patch = 0] = Bun.version.split('.').map(n => parseInt(n, 10));
-  const win = process.platform === 'win32';
   report(major * 1e6 + minor * 1e3 + patch >= 1004004, 'bun', `${Bun.version} (needs >= 1.4.4)`,
-    ['(any OS): bun upgrade', ...win ? ['(Windows, reinstall): powershell -c "irm bun.sh/install.ps1|iex"'] : []]);
-  const media = win
+    ['(any OS): bun upgrade', ...WIN ? ['(Windows, reinstall): powershell -c "irm bun.sh/install.ps1|iex"'] : []]);
+  const media = WIN
     ? ['(Windows): winget install Gyan.FFmpeg, then open a new terminal', '(Windows): choco install ffmpeg', '(Windows): scoop install ffmpeg']
     : ['(macOS): brew install ffmpeg', '(Debian/Ubuntu): sudo apt install ffmpeg'];
   for (const bin of ['ffmpeg', 'ffprobe']) { const p = Bun.which(bin); report(!!p, bin, p ?? 'not on PATH', media); }
@@ -1034,8 +1046,8 @@ async function cmdDoctor(_pos: string[], o: Options) {
     await browser.close();
   } catch (e) {
     report(false, 'chromium', `Playwright Chromium headless shell does not start: ${firstLine(e)}`, [
-      `(any OS): ${CLI} doctor --install`,
-      ...win ? [] : [`(Debian/Ubuntu, missing system libraries): cd ${shq(DEPS)} && sudo ${shq(process.execPath)} x playwright install-deps chromium-headless-shell`]]);
+      `(any OS): ${cli('doctor', '--install')}`,
+      ...WIN ? [] : [`(Debian/Ubuntu, missing system libraries): cd ${shq(DEPS)} && sudo ${shq(process.execPath)} x playwright install-deps chromium-headless-shell`]]);
   }
   try {
     fishKey();

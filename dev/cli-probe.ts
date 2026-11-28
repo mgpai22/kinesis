@@ -64,9 +64,12 @@ const replaced = (victim: string, ...links: string[]) => {
   for (const l of links) assert.ok(fs.lstatSync(l).isFile(), `${l} is still a symlink`);
 };
 
-// Reserved ids name files the CLI writes for itself; other score-* ids stay free.
-for (const id of ['report', 'score-0123456789abcdef']) fails(cli('brief', project(`reserved-${id}`, [{ id, narration: 'One two.' }]).work), 'reserved', id);
-for (const id of ['score-face', 'score-1440000']) ok(cli('brief', project(`free-${id}`, [{ id, narration: 'One two.' }]).work), id);
+// Reserved ids name files the CLI writes for itself, or Windows devices; other score-* ids stay free.
+for (const id of ['report', 'score-0123456789abcdef', 'nul', 'com1']) fails(cli('brief', project(`reserved-${id}`, [{ id, narration: 'One two.' }]).work), 'reserved', id);
+for (const id of ['score-face', 'score-1440000', 'console']) ok(cli('brief', project(`free-${id}`, [{ id, narration: 'One two.' }]).work), id);
+// A slug or title that would name a Windows device is refused on every platform.
+fails(cli('init', 'aux'), 'reserved Windows device', 'slug aux');
+fails(cli('init', path.join(root, 'con-title', 'work'), '--title', 'CON.mp4'), 'reserved Windows device', 'title CON.mp4');
 
 // The project in the current directory cannot steer kinesis: its .env and bunfig.toml are ignored.
 {
@@ -87,14 +90,15 @@ for (const id of ['score-face', 'score-1440000']) ok(cli('brief', project(`free-
   assert.deepEqual(fs.readdirSync(proj).sort(), ['.env', 'bunfig.toml', 'preload.ts'], 'the project .env or bunfig.toml took effect');
 }
 
-// A failed term audit prints launcher commands on the resolved work dir, never a bare `kinesis`.
+// A failed term audit prints launcher commands on the resolved work dir, quoted for the shell the docs give
+// (PowerShell on Windows, running this Bun), never a bare `kinesis`.
 {
   const { work } = project('terms-hint', [{ id: 'c1', narration: 'One two.' }]);
-  const q = (s: string) => process.platform === 'win32' ? `"${s.replaceAll('\\', '/')}"` : `'${s}'`;
-  const launcher = process.platform === 'win32' ? `bun --no-env-file --config=NUL ${q(path.join(scripts, 'kinesis.ts'))}` : `sh ${q(CLI)}`;
-  const r = cli('terms', work, '--check'), cmd = `${launcher} terms ${q(work)}`;
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const launcher = process.platform === 'win32' ? `& '[^']+' --no-env-file --config=NUL ${esc(`'${path.join(scripts, 'kinesis.ts')}'`)}` : esc(`sh '${CLI}'`);
+  const cmd = `${launcher} terms ${esc(`'${work}'`)}`, r = cli('terms', work, '--check');
   assert.equal(r.status, 1, r.stdout);
-  assert.ok(r.stderr.includes(`Run ${cmd},`) && r.stderr.includes(`then run ${cmd} --check.`), r.stderr);
+  assert.match(r.stderr, new RegExp(`Run ${cmd}, .*then run ${cmd} --check\\.`, 's'));
 }
 
 // init refuses to copy the runtime through a symlinked work/runtime/ or a link inside it.

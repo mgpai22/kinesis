@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Bundle the unslop writing rules from pstack (MIT, Lauren Tan) as `references/unslop.md`, and apply them to all viewer text. `tts`, `final` and `lesson` refuse the patterns a script can find in the title, chapter titles, narration, takeaways and quiz cards, and warn on metaphor nouns and stacked hedges. A storyboard `unslop.allow` list lets a real term of the subject through.
+- Restyle the quiz page: a black theme, a light theme and a System | Light | Dark switch. Each card kind has a shape as well as a color, so color-blind readers can tell them apart. "Ask a question" sits at the foot of each card, and "Copy for agent" copies the feedback.
 
 ## 0.2.0
 

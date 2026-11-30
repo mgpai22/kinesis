@@ -264,7 +264,9 @@ A chapter may carry a `quiz`: questions that test the idea, not the wording. Wit
 - `replay` (any card, any `spot` option) names a `{cue}`: the timestamp runs from that cue to the next one. Without it, the timestamp covers the chapter.
 - `id` is optional and defaults to `<kind>-<n>`. Set it before you reorder or remove cards of one kind, or the learner's history moves to another card.
 - Reviews are spaced per chapter and each review shows that chapter's next card. Progress stays in the browser.
-- **Copy feedback for Claude** copies answers, self-grades, picked misconceptions and questions, with chapter ids and cue names. Paste it to the agent that wrote the video.
+- **Ask a question**, at the foot of each card, opens a box for a question about that card.
+- **Copy for agent** copies answers, self-grades, picked misconceptions and questions, with chapter ids and cue names. Paste it to the agent that wrote the video.
+- The page has a dark and a light theme. **System | Light | Dark** at the top picks one; System follows the OS.
 
 `lesson` reads the work directory and the last render's timeline, so run it after `render`, or after `final --keep`:
 

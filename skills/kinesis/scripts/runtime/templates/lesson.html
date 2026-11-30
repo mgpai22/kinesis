@@ -66,11 +66,12 @@ aside { align-self: start; position: sticky; top: 16px; max-height: calc(100vh -
   main { grid-template-columns: minmax(0, 1fr); gap: 36px; }
   aside { position: static; max-height: none; }
 }
-.card { position: relative; overflow: hidden; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 22px; }
+/* A long unbroken word, such as an identifier, wraps inside the card instead of running past its edge. */
+.card { position: relative; overflow: hidden; overflow-wrap: anywhere; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 22px; }
 .card[data-k]::before { content: ""; position: absolute; left: 0; top: 0; right: 0; height: 2px; background: var(--c); }
 @media (max-width: 900px) { .card { padding: 16px; } }
 aside h2, .reveal h3, .lead h3, .label { margin: 0 0 10px; font-size: 11px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); }
-h2.prompt { margin: 14px 0 16px; font-size: 21px; font-weight: 500; letter-spacing: -0.01em; line-height: 1.4; overflow-wrap: anywhere; }
+h2.prompt { margin: 14px 0 16px; font-size: 21px; font-weight: 500; letter-spacing: -0.01em; line-height: 1.4; }
 .meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; color: var(--ink-2); font-size: 13px; }
 .kind { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--ink); }
 .kind::before { content: ""; flex: none; width: 10px; height: 10px; background: var(--c); clip-path: var(--shape); }
@@ -108,7 +109,7 @@ button.primary { color: var(--bg); background: var(--ink); padding: 8px 18px; }
 .seg button.suggested, .seg button[aria-checked=true] { background: var(--control-on); color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink-3); }
 .grade[data-g=again] { --g: var(--bad); --icon: var(--i-cross); } .grade[data-g=hard] { --g: var(--gate); --icon: var(--i-half); } .grade[data-g=good] { --g: var(--ok); --icon: var(--i-check); }
 .reveal { margin-top: 22px; padding-top: 20px; border-top: 1px solid var(--grid); }
-.reveal p { margin: 0 0 18px; color: var(--ink-2); overflow-wrap: anywhere; }
+.reveal p { margin: 0 0 18px; color: var(--ink-2); }
 .points { list-style: none; margin: 0 0 18px; padding: 0; }
 .points label { display: flex; gap: 12px; padding: 6px 0; cursor: pointer; color: var(--ink-2); }
 .points input:checked + span { color: var(--ink); }
@@ -301,6 +302,7 @@ function renderCard() {
     el.append(answer); lead.append(reveal);
   }
   el.append(foot, ask.panel);
+  el.querySelectorAll('textarea').forEach(fit);
 }
 
 function renderRows() {
@@ -324,14 +326,14 @@ function feedback() {
     let part = '';
     for (const q of c.cards) {
       const r = S.cards[c.id + '/' + q.id];
-      if (!r || !(r.grades.length || r.ask)) continue;
+      if (!r || !(r.grades.length || r.ask || r.missed)) continue;
       const say = g => q.kind === 'spot' ? (g === 'good' ? 'correct' : 'wrong') : word[g];
       const last = r.grades.at(-1), cues = [q.pause && 'pause {' + q.pause + '}', q.replay.cue && 'replay {' + q.replay.cue + '}'].filter(Boolean).join(', ');
       if (last === 'again' || last === 'hard' || r.ask) weak.push(c.id + '/' + q.id);
       part += '\n### card ' + q.id + ' (' + q.kind + ')\n- prompt: ' + q.prompt + '\n- video: ' + span(q.replay) + (cues ? ' · cues: ' + cues : '') + '\n';
       if (r.grades.length) part += '- ' + (q.kind === 'spot' ? 'result: ' : 'self-grade: ') + say(last) + (r.grades.length > 1 ? ' (history: ' + r.grades.map(say).join(', ') + ')' : '') + '\n';
       if (q.kind === 'spot' && r.picked) part += '- picked: ' + r.picked + (r.pickedWhy ? ' (wrong)\n- misconception: ' + r.pickedWhy + (r.pickedCue ? ' · replay {' + r.pickedCue + '}' : '') : ' (correct)') + '\n';
-      if (q.kind !== 'spot' && r.grades.length) part += '- learner answer: ' + (r.answer || '(left blank)') + '\n' + (r.missed || []).map(p => '- missed point: ' + p + '\n').join('');
+      if (q.kind !== 'spot' && r.missed) part += (r.grades.length ? '' : '- not graded yet\n') + '- learner answer: ' + (r.answer || '(left blank)') + '\n' + r.missed.map(p => '- missed point: ' + p + '\n').join('');
       if (r.ask) part += '- QUESTION: ' + r.ask + '\n';
     }
     if (part) out += '\n## chapter ' + c.id + ' · ' + c.title + ' (' + span(c) + ')\n' + part;

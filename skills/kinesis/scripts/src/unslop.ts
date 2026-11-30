@@ -1,0 +1,120 @@
+// The patterns of references/unslop.md that a script can find. Errors stop tts, final and lesson; warnings only print,
+// since words like "vector" or "surface" are real terms in many technical videos. Rule numbers match unslop.md.
+import { deepStrictEqual, equal } from 'node:assert/strict';
+import type { Storyboard } from './types.ts';
+
+export type SlopLevel = 'error' | 'warn';
+export interface SlopFinding { rule: number; match: string; level: SlopLevel }
+type Pattern = { rule: number; level: SlopLevel; re: RegExp; word?: string };
+
+const HINT: Record<number, string> = {
+  7: 'use a plain word',
+  8: 'say "is" or "has"',
+  9: 'state the point',
+  13: 'use a period or a comma',
+  18: 'delete the emoji',
+  19: 'use straight quotes',
+  20: 'delete the chatbot phrase',
+  22: 'delete the praise and start with the point',
+  23: 'cut the filler: "in order to" becomes "to"',
+  24: 'keep one hedge at most',
+  26: 'use the concrete word, unless this is the literal term',
+  31: 'say "use"',
+};
+
+// Whole words or phrases, case-insensitive; a space matches any run of whitespace, so markup removed between words does not hide them.
+const words = (rule: number, level: SlopLevel, forms: Record<string, string>): Pattern[] => Object.entries(forms)
+  .map(([word, form]) => ({ rule, level, word, re: new RegExp(`\\b(?:${form.replaceAll(' ', '\\s+')})\\b`, 'gi') }));
+
+const PATTERNS: Pattern[] = [
+  ...words(7, 'error', { additionally: 'additionally', crucial: 'crucial(?:ly)?', delve: 'delv(?:e|es|ed|ing)', enhance: 'enhanc(?:e|es|ed|ing)',
+    foster: 'foster(?:s|ed|ing)?', landscape: 'landscapes?', pivotal: 'pivotal(?:ly)?', showcase: 'showcas(?:e|es|ed|ing)',
+    testament: 'testaments?', underscore: 'underscor(?:e|es|ed|ing)', vibrant: 'vibrant(?:ly)?' }),
+  ...words(8, 'error', { 'serves as': 'serv(?:e|es|ed|ing) as', 'stands as': 'stand(?:s|ing)? as', boasts: 'boast(?:s|ed|ing)?' }),
+  ...words(9, 'error', { 'not just': 'not (?:just|only)\\b[^.!?;:]*?\\bbut' }),
+  { rule: 13, level: 'error', re: /[\u2014\u2013]|(?<=\s)--?(?=\s)/g },
+  { rule: 18, level: 'error', re: /\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F/gu },
+  { rule: 19, level: 'error', re: /[\u201C\u201D\u2018\u2019]/g },
+  ...words(20, 'error', { 'hope this helps': '(?:i )?hope (?:this|that) helps', 'let me know if': 'let me know if',
+    'feel free to': 'feel free to', 'happy to help': 'happy to help' }),
+  ...words(22, 'error', { 'great question': '(?:great|good|excellent) question', 'absolutely right': "you(?:['\u2019]re| are) absolutely right" }),
+  ...words(23, 'error', { 'in order to': 'in order to', 'important to note': "it(?:['\u2019]s| is) important to note", 'worth noting': "it(?:['\u2019]s| is) worth noting" }),
+  // "leverage" after a determiner or preposition is the noun (a lever's leverage); elsewhere it is the verb.
+  ...words(31, 'error', { utilize: 'utili[sz](?:e|es|ed|ing|ation)',
+    leverage: 'leverag(?:es|ed|ing)|(?<!\\b(?:the|a|an|of|more|less|some|no|any|its|their|our|your|his|her|this|that|with|for|enough|much)\\s+)leverage' }),
+  ...words(26, 'warn', { substrate: 'substrates?', wedge: 'wedges?', vector: 'vectors?', nexus: 'nexus(?:es)?', primitive: 'primitives?',
+    harness: 'harness(?:es)?', surface: 'surfaces?', scaffolding: 'scaffolding', paradigm: 'paradigms?', ratchet: 'ratchets?',
+    'north star': 'north stars?', flywheel: 'flywheels?' }),
+];
+const HEDGE = /\b(?:may|might|could|perhaps|possibly)\b/gi;
+const MARKUP = /\{[^}]*\}|\[[^\]]*\]/g;
+
+// `allow` holds words the storyboard declares as real terms of its subject; a finding is dropped when its listed
+// word or its exact match is allowed.
+export function slopFindings(text: string, allow: readonly string[] = []): SlopFinding[] {
+  const plain = text.replace(MARKUP, ' '), allowed = new Set(allow.map(a => a.toLowerCase()));
+  const found: SlopFinding[] = [];
+  for (const { rule, level, re, word } of PATTERNS) {
+    for (const m of plain.matchAll(re)) {
+      const match = m[0].replace(/\s+/g, ' ');
+      if (!allowed.has(match.toLowerCase()) && !(word && allowed.has(word))) found.push({ rule, match, level });
+    }
+  }
+  for (const sentence of plain.split(/(?<=[.!?])\s+/)) {
+    if ((sentence.match(HEDGE)?.length ?? 0) > 1) found.push({ rule: 24, match: sentence.trim().replace(/\s+/g, ' '), level: 'warn' });
+  }
+  return found;
+}
+
+// Every string a viewer hears or reads, labelled by where it sits. New viewer-text fields go here.
+function viewerTexts(sb: Storyboard): [string, unknown][] {
+  return [['title', sb.title], ...sb.chapters.flatMap(c => [
+    [`${c.id} title`, c.title],
+    [`${c.id} narration`, Array.isArray(c.narration) ? c.narration.join(' ') : c.narration],
+    [`${c.id} takeaway`, c.takeaway],
+    ...(c.quiz ?? []).flatMap((q, i) => [
+      [`${c.id} quiz[${i}] prompt`, q.prompt],
+      [`${c.id} quiz[${i}] answer`, q.answer],
+      ...(q.points ?? []).map((p, k) => [`${c.id} quiz[${i}] points[${k}]`, p]),
+      ...(q.options ?? []).flatMap((o, k) => [[`${c.id} quiz[${i}] options[${k}] text`, o.text], [`${c.id} quiz[${i}] options[${k}] why`, o.why]]),
+    ]),
+  ] as [string, unknown][])];
+}
+
+// Errors as lines for the caller to refuse on; warnings go to `warn` and never block.
+export function checkViewerText(sb: Storyboard, warn: (line: string) => void = console.warn): string[] {
+  const errors = new Set<string>(), warnings = new Set<string>();
+  for (const [where, text] of viewerTexts(sb)) {
+    if (typeof text !== 'string') continue;
+    for (const f of slopFindings(text, sb.unslop?.allow)) (f.level === 'error' ? errors : warnings).add(`${where}: rule ${f.rule} "${f.match}": ${HINT[f.rule]}`);
+  }
+  warnings.forEach(w => warn(w));
+  return [...errors];
+}
+
+if (import.meta.main) {
+  const rules = (t: string, allow?: string[]) => slopFindings(t, allow).map(f => `${f.level} ${f.rule} ${f.match}`);
+  deepStrictEqual(rules('Let us delve in \u2014 now.'), ['error 7 delve', 'error 13 \u2014']);
+  deepStrictEqual(rules('It delves, enhanced, fostering, showcases, underscored.').map(r => r.split(' ')[1]), ['7', '7', '7', '7', '7']);
+  deepStrictEqual(rules('The {enhance} [delve] cue names are markup.'), []);
+  deepStrictEqual(rules('It serves as a key and boasts speed.'), ['error 8 serves as', 'error 8 boasts']);
+  deepStrictEqual(rules('Not just fast, but cheap.'), ['error 9 Not just fast, but']);
+  deepStrictEqual(rules('Not just fast. But cheap.'), []);
+  deepStrictEqual(rules('A \u2013 B - C, an x-ray and a well-known one.'), ['error 13 \u2013', 'error 13 -']);
+  deepStrictEqual(rules('Launch \u{1F680} \u00A9 2026 \u2764\uFE0F'), ['error 18 \u{1F680}', 'error 18 \u2764\uFE0F']);
+  deepStrictEqual(rules('It\u2019s \u201Cfast\u201D.'), ['error 19 \u2019', 'error 19 \u201C', 'error 19 \u201D']);
+  deepStrictEqual(rules('Great question! I hope this helps.'), ['error 20 I hope this helps', 'error 22 Great question']);
+  deepStrictEqual(rules("In order {cue} to see it, it's worth noting the cache."), ['error 23 In order to', "error 23 it's worth noting"]);
+  deepStrictEqual(rules('We leverage and utilize the cache. The leverage of a long lever is large.'), ['error 31 utilize', 'error 31 leverage']);
+  deepStrictEqual(rules('The landscape and its landscapes.', ['Landscape']), []);
+  deepStrictEqual(rules('A vector on the surface.'), ['warn 26 vector', 'warn 26 surface']);
+  deepStrictEqual(rules('It may rain. It might, perhaps, snow.'), ['warn 24 It might, perhaps, snow.']);
+  const sb = { title: 'A vibrant title', unslop: { allow: ['foster'] }, chapters: [{ id: 'c1', title: 'Foster care', narration: ['The vector', 'in order to go.'], takeaway: 'Plain.',
+    quiz: [{ kind: 'spot', prompt: 'Why delve?', options: [{ text: 'Yes', correct: true }, { text: 'No', why: 'It is crucial.' }] }] }] } as unknown as Storyboard;
+  const warned: string[] = [];
+  deepStrictEqual(checkViewerText(sb, w => warned.push(w)), ['title: rule 7 "vibrant": use a plain word',
+    'c1 narration: rule 23 "in order to": cut the filler: "in order to" becomes "to"', 'c1 quiz[0] prompt: rule 7 "delve": use a plain word',
+    'c1 quiz[0] options[1] why: rule 7 "crucial": use a plain word']);
+  equal(warned.join(), 'c1 narration: rule 26 "vector": use the concrete word, unless this is the literal term');
+  console.log('unslop.ts ok');
+}

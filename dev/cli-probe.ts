@@ -1,6 +1,6 @@
 // Offline CLI checks on throwaway work dirs: symlinked fixed outputs and runtime dirs, caption display from the
 // current script, moved cues with and without failed-voice pointers, silent drafts, reserved chapter ids, music lint and own track,
-// quiz checks and the lesson page.
+// quiz checks and the lesson page, and the viewer text check.
 // Needs ffmpeg and Playwright Chromium.
 // Usage: bun dev/cli-probe.ts
 import assert from 'node:assert/strict';
@@ -300,6 +300,31 @@ for (const enabled of [false, true]) {
   moved.chapters[1]!.hold = 2;
   fs.writeFileSync(f, JSON.stringify(moved));
   fails(cli('lesson', work), 'changed since the draft render', 'lesson after a timing change');
+}
+
+// Viewer text (references/unslop.md): errors stop tts and lesson before any Fish call, warnings print, and
+// unslop.allow lets a real term of the subject through. HOME is empty and FISH_API_KEY unset, so a regression cannot reach Fish.
+{
+  const home = path.join(root, 'unslop-home');
+  fs.mkdirSync(home);
+  const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CACHE_HOME: process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache') };
+  delete env.FISH_API_KEY;
+  const tts = (work: string) => run(['tts', work, '--skip-audit', '--no-check'], { env });
+  const slop = tts(project('unslop-tts', [{ id: 'c1', narration: 'We delve in \u2014 now.' }]).work);
+  fails(slop, 'c1 narration: rule 7 "delve"', 'tts with "delve"');
+  assert.match(slop.stderr, /c1 narration: rule 13 "\u2014": use a period or a comma/);
+  assert.match(slop.stderr, /references.unslop\.md/);
+  const narration = 'The landscape has a vector.', { work, sb } = project('unslop-allow', [{ id: 'c1', narration }], { unslop: { allow: ['landscape'] } });
+  take(work, sb, 'c1', narration, []);
+  const allowed = tts(work);
+  ok(allowed, 'tts with an allowed word and a rule 26 word');
+  assert.match(allowed.stdout, /warning: c1 narration: rule 26 "vector"/);
+  const f = path.join(work, 'storyboard.json');
+  fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), unslop: undefined }));
+  fails(tts(work), 'c1 narration: rule 7 "landscape"', 'tts without the allow list');
+  fails(cli('brief', project('unslop-bad', [{ id: 'c1', narration: 'One two.' }], { unslop: { allow: ['\u2014'] } }).work), 'unslop.allow must be a list of words', 'bad allow');
+  const quiz = [{ kind: 'apply', prompt: 'Why delve into this?', points: ['It reads once'] }];
+  fails(cli('lesson', project('unslop-quiz', [{ id: 'c1', narration: 'One two.', quiz }]).work), 'c1 quiz.0. prompt: rule 7 "delve"', 'lesson with "delve"');
 }
 fs.rmSync(root, { recursive: true, force: true });
 console.log('cli-probe ok');

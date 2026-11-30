@@ -16,6 +16,7 @@ import { cardIds, quizProblems } from './src/lesson.ts';
 import { isSilent, spokenTokens } from './src/words.ts';
 import { fishTextHash, lintNarration, readTake, toFishText, voiceChapters } from './src/tts.ts';
 import { checkTerms, termPrompt } from './src/terms.ts';
+import { checkViewerText } from './src/unslop.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
 import { launchChromium } from './src/browser.ts';
 import { renameOverSync } from './src/fsx.ts';
@@ -243,6 +244,9 @@ function loadSB(work: string): Storyboard {
       if (!fs.statSync(file).isFile()) die(`music.file ${file} is not a file`);
     }
   }
+  const allow: unknown = sb.unslop?.allow;
+  if (sb.unslop !== undefined && (typeof sb.unslop !== 'object' || sb.unslop === null || Array.isArray(sb.unslop))) die('unslop must be an object, such as {"allow": ["landscape"]}');
+  if (allow !== undefined && (!Array.isArray(allow) || !allow.every(w => typeof w === 'string' && /^[a-z][a-z' -]*$/i.test(w)))) die('unslop.allow must be a list of words, such as ["landscape"]');
   const seen = new Set<string>();
   sb.chapters.forEach((c, i) => {
     c.id ??= String(i + 1).padStart(2, '0');
@@ -377,6 +381,11 @@ function lint(sb: Storyboard) {
   const errors = lintNarration(sb);
   if (errors.length) die(errors.join('\n'));
 }
+// Viewer text that breaks references/unslop.md stops tts, final and lesson; warnings print and pass.
+function unslop(sb: Storyboard) {
+  const errors = checkViewerText(sb, w => log('warning:', w));
+  if (errors.length) die(`viewer text breaks the writing rules in ${path.join(HERE, '..', 'references', 'unslop.md')}:\n${errors.join('\n')}`);
+}
 // The recovery steps for a failed term audit, as launcher commands on the resolved work dir.
 const termsFix = (work: string) => `Run ${cli('terms', work)}, give the prompt to a fresh-context subagent that writes terms.json, `
   + `then run ${cli('terms', work, '--check')}.`;
@@ -398,6 +407,7 @@ function cmdTerms(pos: string[], o: Options) {
 async function cmdTts(pos: string[], o: Options) {
   const work = workDir(pos[1]), sb = loadSB(work);
   lint(sb);
+  unslop(sb);
   if (!o['skip-audit']) {
     const report = checkTerms(work, sb);
     if (!report.pass) die(`${report.reasons.join('\n')}\n${termsFix(work)}`);
@@ -1011,6 +1021,7 @@ async function cmdLesson(pos: string[]) {
   const work = workDir(pos[1]);
   if (!fs.existsSync(path.join(work, 'storyboard.json'))) die(`no storyboard.json in ${work}: lesson reads the work directory, which final removes. Run final with --keep, then lesson`);
   const sb = loadSB(work);
+  unslop(sb);
   if (!sb.chapters.some(c => c.quiz?.length)) die('no chapter has a "quiz" in storyboard.json; nothing to build');
   const mode = (['final', 'draft'] as const).find(m => fs.existsSync(path.join(work, m, 'timeline.json'))) ?? die(`no render in ${work}: run render, or final --keep, then lesson`);
   const made = readJSON<ReturnType<typeof timelineJSON>>(path.join(work, mode, 'timeline.json')) ?? die(`${mode}/timeline.json is unreadable; render again`);
@@ -1171,7 +1182,7 @@ const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>; native Windo
 
 Storyboard music: { enabled, volume, seed, mood, file }. Moods: calm, curious, tense, resolve; a chapter
 "mood" overrides music.mood. seed defaults to a hash of the slug. file plays your own track instead.
-lesson is opt-in: it needs a chapter "quiz" (predict, explain, apply, spot cards; see README) and a kept work
+lesson is opt-in: it needs a chapter "quiz" (predict, explain, apply, spot cards; see SKILL.md) and a kept work
 directory with a render. It writes "<Title> - quiz.html" beside the video; no other command reads "quiz".
 Every command accepts --out DIR and a work directory instead of a slug.
 Output root: --out, then KINESIS_OUT, then ~/Videos/kinesis.

@@ -48,6 +48,7 @@ export interface Storyboard {
   chrome: { chapterTitle?: boolean; progress?: boolean };
   captions: { burn?: boolean };
   music: { enabled: boolean; volume: number; seed?: number; mood?: Mood; file?: string };   // file: own track, relative to work dir or absolute; overrides seed and moods
+  unslop?: { allow?: string[] };   // words that are real terms of the subject, exempt from the references/unslop.md check
   chapters: Chapter[];
 }
 

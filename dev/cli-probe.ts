@@ -267,7 +267,8 @@ for (const enabled of [false, true]) {
 {
   const quiz = [
     { kind: 'predict', pause: 'sub', prompt: 'What appears next?', answer: 'The subtitle fades in.', points: ['It fades'] },
-    { kind: 'apply', prompt: 'A longer title?', points: ['Same fade'] },
+    // A stray options object on a card that is not spot is ignored, never mapped.
+    { kind: 'apply', prompt: 'A longer title?', points: ['Same fade'], options: {} },
     { kind: 'spot', prompt: 'Why a fade?', options: [{ text: 'To guide the eye', correct: true }, { text: 'It is </script> faster', why: 'Speed is unrelated.', replay: 'sub' }] },
   ];
   const off = { title: 'Probe', music: { enabled: false, volume: 0.42 } };
@@ -292,7 +293,7 @@ for (const enabled of [false, true]) {
   assert.deepEqual(c1.cards.map((q: { id: string }) => q.id), ['predict-1', 'apply-1', 'spot-1']);
   assert.match(c1.cards[0].still, /^data:image\/jpeg;base64,/);
   assert.deepEqual(c1.cards[0].replay, { cue: 'sub', a: 0.7, b: 2.8 }, 'a replay runs from its cue to the chapter end');
-  assert.deepEqual(c1.cards[1].replay, { a: 0, b: 2.8 }, 'no replay is the whole chapter');
+  assert.deepEqual([c1.cards[1].replay, c1.cards[1].options], [{ a: 0, b: 2.8 }, undefined], 'no replay is the whole chapter; stray options are dropped');
   assert.deepEqual(c1.cards[2].options[1].replay, { cue: 'sub', a: 0.7, b: 2.8 });
   assert.deepEqual([c2.a, c2.cards], [2.8, []]);
   assert.ok(!/https?:\/\//.test(html.replace(/data:image[^"]*/g, '')), 'the page loads nothing from the network');

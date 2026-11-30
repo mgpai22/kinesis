@@ -1066,8 +1066,9 @@ async function cmdLesson(pos: string[]) {
       }
       await ctx.close();
     }
-    chapters.push({ id: ch.id, title: ch.title, ...range(), cards: quiz.map((q, i) => ({ ...q, id: ids[i], still: stills[i],
-      replay: range(q.replay ?? q.pause), options: q.options?.map(o => ({ ...o, replay: o.replay ? range(o.replay) : undefined })) })) });
+    // loadSB checked a spot card's options; other kinds never show options, so a stray field is dropped.
+    chapters.push({ id: ch.id, title: ch.title, ...range(), cards: quiz.map((q, i) => ({ ...q, id: ids[i], still: stills[i], replay: range(q.replay ?? q.pause),
+      options: q.kind === 'spot' ? q.options!.map(o => ({ ...o, replay: o.replay ? range(o.replay) : undefined })) : undefined })) });
   }
   await browser?.close();
   errors.forEach(e => log('SCENE ERROR ' + e));

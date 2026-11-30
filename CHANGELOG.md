@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Bundle the unslop writing rules from pstack (MIT, Lauren Tan) as `references/unslop.md`, and apply them to all viewer text. `tts`, `final` and `lesson` refuse the patterns a script can find in the title, chapter titles, narration, takeaways and quiz cards, and warn on metaphor nouns and stacked hedges. A storyboard `unslop.allow` list lets a real term of the subject through.
+
 ## 0.2.0
 
 - License the project under MIT.

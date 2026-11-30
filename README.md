@@ -180,6 +180,8 @@ Make an explainer video of how KV caching works.
 
 Or type `/kinesis how KV caching works` where your agent supports slash commands (`/kinesis:kinesis` for the Claude Code plugin). Ask for `--plain` for diagrams of systems or agents. Output goes to `~/Videos/kinesis/<slug>/<Title>.mp4` (`%USERPROFILE%\Videos\kinesis\…` on Windows), or `--out DIR`, or `$KINESIS_OUT` (`$env:KINESIS_OUT` in PowerShell).
 
+Text the viewer hears or reads follows the writing rules in [unslop.md](skills/kinesis/references/unslop.md). `tts`, `final` and `lesson` refuse the patterns a script can find, such as "delve" or dashes.
+
 ## How it works
 
 ```text

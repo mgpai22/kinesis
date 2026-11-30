@@ -332,6 +332,10 @@ for (const enabled of [false, true]) {
   const kinds = project('unslop-kinds', [{ id: 'c1', narration: 'One two.', quiz: unshown }]);
   take(kinds.work, kinds.sb, 'c1', 'One two.', []);
   ok(tts(kinds.work), 'tts with fields the page does not show');
+  // final checks the storyboard it renders: a banned title stops it before any render output exists.
+  const titled = project('unslop-final', [{ id: 'c1', narration: 'One two.' }], { title: 'A vibrant title' });
+  fails(run(['final', titled.work], { env }), 'title: rule 7 "vibrant"', 'final with "vibrant" in the title');
+  assert.ok(!fs.existsSync(path.join(titled.work, 'final')), 'final rendered before the viewer text check');
 }
 fs.rmSync(root, { recursive: true, force: true });
 console.log('cli-probe ok');

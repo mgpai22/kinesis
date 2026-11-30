@@ -404,6 +404,7 @@ function cmdTerms(pos: string[], o: Options) {
   putFile(file, termPrompt(sb));
   console.log(file);
 }
+// Returns the storyboard it checked and voiced, so final renders that same object and not a later edit of the file.
 async function cmdTts(pos: string[], o: Options) {
   const work = workDir(pos[1]), sb = loadSB(work);
   lint(sb);
@@ -422,6 +423,7 @@ async function cmdTts(pos: string[], o: Options) {
   putFile(path.join(work, 'cues.json'), JSON.stringify(cuesOut, null, 2));
   for (const c of T.chs) log(`${c.id}  ${c.D.toFixed(1)}s  ${JSON.stringify(c.cues)}`);
   log(`total ${clock(T.total)}  (cue times include the ${sb.lead}s lead-in) -> cues.json`);
+  return sb;
 }
 
 // ---------------- render ----------------
@@ -994,8 +996,7 @@ const FINAL_FLAGS = ['out', 'fps', 'keep', 'jobs', 'seg', 'force', 'model', 'voi
 async function cmdFinal(pos: string[], o: Options) {
   const bad = Object.keys(o).filter(k => !FINAL_FLAGS.includes(k));
   if (bad.length) die(`final does not accept ${bad.map(k => '--' + k).join(', ')}: it always voices, checks, renders and audits every chapter`);
-  await cmdTts(pos, o);
-  const work = workDir(pos[1]), sb = loadSB(work);
+  const sb = await cmdTts(pos, o), work = workDir(pos[1]);
   const { prof, jobs, segSec } = renderOpts(o, 'final');
   const outDir = under(work, 'final');
   // Drop outputs of earlier runs, so everything published below comes from this run.
@@ -1196,7 +1197,7 @@ exit 1 on any FAIL. --install first downloads the Chromium headless shell.
 if (import.meta.main) {
   const { pos, o } = parseArgs(process.argv.slice(2));
   outputRoot = option(o, 'out');
-  const cmds: Record<string, (pos: string[], o: Options) => void | Promise<void>> = {
+  const cmds: Record<string, (pos: string[], o: Options) => unknown> = {
     init: cmdInit, scaffold: cmdScaffold, terms: cmdTerms, tts: cmdTts, frame: cmdFrame,
     storyboard: cmdStoryboard, render: cmdRender, stitch: cmdStitch, audit: cmdAudit, final: cmdFinal, brief: cmdBrief, doctor: cmdDoctor, lesson: cmdLesson,
   };

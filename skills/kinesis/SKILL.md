@@ -95,7 +95,7 @@ Every string a viewer hears or reads follows [unslop.md](references/unslop.md): 
 Write it that way from the start. Before `tts`, and before `lesson` or `final` when the storyboard has a quiz, give the viewer text and `references/unslop.md` to a fresh-context subagent and apply its edits. Without subagents, do that pass yourself as a separate step: reread only the viewer text against `references/unslop.md` and edit it.
 The CLI never reads scene files, so check the text in each scene by hand, KaTeX labels included.
 Narration also keeps the rules above, such as spelled-out digits. Where the two conflict, the narration rules win. Say "x minus y" in narration; a written field may show `x - y`.
-`tts`, `final` and `lesson` refuse the patterns a script can find: rule 7 words, "serves as", "not just … but", dashes, emoji, curly quotes, chatbot phrases, filler, "utilize" and "leverage" as a verb. Rule 26 metaphor nouns, "leverage" as a noun, and a second hedge in one sentence only print a warning.
+`tts`, `final` and `lesson` refuse the patterns a script can find: rule 7 words, "serves as", "not just … but", dashes, emoji, curly quotes, chatbot phrases, filler, "utilize", and "leverage" in a clear verb form ("leverages", "leveraging", "we leverage", "to leverage"). Rule 26 metaphor nouns, any other "leverage", and a second hedge in one sentence only print a warning.
 To keep a word that is a real term of the subject, such as "landscape" in a geography video, list it in the storyboard: `"unslop": { "allow": ["landscape"] }`. An allowed word passes everywhere in that storyboard, so the check no longer catches its filler use either.
 
 ### Music

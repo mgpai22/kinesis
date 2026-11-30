@@ -249,8 +249,8 @@ function renderCard() {
   if (!ideas.length) { el.append(h('p', { class: 'note' }, 'This video has no quiz cards.')); return; }
   if (!current) {
     const soon = ideas.reduce((a, b) => idea(a.id).due <= idea(b.id).due ? a : b);
-    el.append(h('h2', { class: 'prompt' }, 'You’re caught up.'),
-      h('p', { class: 'note' }, 'Next review: “' + soon.title + '” in ' + away(idea(soon.id).due - Date.now()) + '. Pick a chapter to practise early.'));
+    el.append(h('h2', { class: 'prompt' }, "You're caught up."),
+      h('p', { class: 'note' }, 'Next review: "' + soon.title + '" in ' + away(idea(soon.id).due - Date.now()) + '. Pick a chapter to practise early.'));
     return;
   }
   const c = current, q = turnOf(c), lead = h('div', { class: 'lead' }), ask = askBox(c, q), foot = h('div', { class: 'foot' }, lead, ask.toggle);
@@ -337,7 +337,7 @@ function feedback() {
     if (part) out += '\n## chapter ' + c.id + ' · ' + c.title + ' (' + span(c) + ')\n' + part;
   }
   if (!out) return '';
-  return '# Quiz feedback: ' + D.title + '\nslug: ' + D.slug + '\n\nThis is a learner’s result from the kinesis quiz page. Chapter ids and {cue} names refer to storyboard.json. '
+  return '# Quiz feedback: ' + D.title + '\nslug: ' + D.slug + "\n\nThis is a learner's result from the kinesis quiz page. Chapter ids and {cue} names refer to storyboard.json. "
     + 'For each weak card, fix that chapter of the video or write a supplemental note; answer every QUESTION.\n\n'
     + 'Needs attention: ' + (weak.join(', ') || 'none') + '\n' + out;
 }

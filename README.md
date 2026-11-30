@@ -185,9 +185,10 @@ Or type `/kinesis how KV caching works` where your agent supports slash commands
 ## How it works
 
 ```text
-init → intake (questions + depth) → plan (optional) → storyboard.json → terms (term audit gate) → scaffold → scenes → tts → render + audit → final
+understand (for a repo: discover → dossier check → pick a topic) → init → intake (questions + depth) → plan (optional) → storyboard.json → terms (term audit gate) → scaffold → scenes → tts → render + audit → final
 ```
 
+- **Discover (code repositories):** `discover <subject> --repo PATH` writes a prompt for a fresh subagent that maps the repo from its code, not its README, and checks the docs against the code. It also compares the repo with named rivals, and proposes start, how-to, inside and why topics. `discover --check` opens every cited `path:line` and confirms the quoted text. The dossier lives in `<root>/_subjects/<subject>/` and serves many videos (`init --subject S --topic ID`).
 - **Intake:** every new video starts with a fixed question: you describe the depth in your own words, for example "the API at the request level, I write code". For a request that names a product, API or workflow, a light model drafts up to four more questions. A light model turns your answers into `depth.json`, which sets what the viewer already knows, what may appear on screen, and how strict the term audit is. Projects made before intake keep the strict newcomer budget.
 - **Plan:** `plan <slug> add|set|must|avoid|move|rm` edits a chapter outline in `plan.json`. Changing an entry marks only that chapter for rewriting, a new depth profile marks every chapter, and `tts` and `final` wait until they are rewritten.
 - **Term audit:** a fresh subagent lists every new term for the viewer you described. `tts` refuses to run below the profile's words-per-term budget (40 to 150) or above its proper-noun limit (3 to 15).

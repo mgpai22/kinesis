@@ -19,6 +19,7 @@ import { checkIntake, profileHash, questionHash, stagePrompt, FILES as INTAKE, t
 import { entryBrief, fromStoryboard, insertAt, planGate, planRows, stamp, syncStoryboard, unclaimed, validatePlan,
   type PlanEntry, type PlanFile, type RawChapter, type RawStoryboard, type Where } from './src/plan.ts';
 import { DEVICE, idProblem } from './src/ids.ts';
+import { checkDossier, discoverPrompt, dossierHash, repoCommit, subjectDir, type Cite, type Dossier, type DossierResult, type Source } from './src/dossier.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
 import { launchChromium } from './src/browser.ts';
 import { renameOverSync } from './src/fsx.ts';
@@ -329,8 +330,54 @@ function sceneTemplate(style: Storyboard['style'], ch: Chapter, n: number) {
   return fs.readFileSync(path.join(HERE, 'runtime', 'templates', `${style}.html`), 'utf8')
     .replaceAll('{{TITLE}}', escapeHTML(ch.title)).replaceAll('{{N}}', String(n));
 }
+function subjectOf(arg: string | undefined) {
+  if (!arg) die('missing <subject>');
+  const subject = notDevice(slugify(arg), 'subject');
+  if (!SLUG.test(subject)) die(`subject ${JSON.stringify(subject)} must match ${SLUG}`);
+  return subject;
+}
+const rootArgs = () => outputRoot ? ['--out', conceptRoot()] : [];
+const discoverFix = (subject: string) => `Run ${cli('discover', subject, ...rootArgs())}, give the prompt to a fresh-context subagent that writes dossier.json, `
+  + `then run ${cli('discover', subject, '--check', ...rootArgs())}.`;
+type ChosenTopic = { subject: string; dossier: Dossier; topic: Dossier['topics'][number] };
+function chosenTopic(o: Options): ChosenTopic | null {
+  const subjectArg = option(o, 'subject'), topicId = option(o, 'topic');
+  if (subjectArg === undefined) {
+    if (topicId !== undefined) die('--topic needs --subject');
+    return null;
+  }
+  const subject = subjectOf(subjectArg), dir = subjectDir(conceptRoot(), subject);
+  if (!topicId) die(`--subject ${subject} needs --topic ID, one of the topics in ${path.join(dir, 'dossier.json')}`);
+  const report = readJSON<DossierResult>(path.join(dir, 'discover-report.json'));
+  const current = fs.existsSync(path.join(dir, 'dossier.json')) ? dossierHash(dir) : '';
+  if (!report || report.pass !== true || !current || report.dossierHash !== current) {
+    die(`the dossier for ${subject} has no passing check for its current contents. Run ${cli('discover', subject, '--check', ...rootArgs())} first.`);
+  }
+  const dossier = readJSON<Dossier>(path.join(dir, 'dossier.json'));
+  const topic = dossier?.topics.find(t => t.id === topicId);
+  if (!dossier || !topic) die(`no topic ${JSON.stringify(topicId)} in ${path.join(dir, 'dossier.json')}; topics: ${dossier?.topics.map(t => t.id).join(', ')}`);
+  return { subject, dossier, topic };
+}
+function topicBrief({ subject, dossier, topic }: ChosenTopic) {
+  const cite = (label: string, c: Cite | undefined) => c ? [`  ${label}: ${c.path}:${c.line} \`${c.quote}\``] : [];
+  const claims = topic.claims.flatMap(id => {
+    const claim = dossier.claims.find(c => c.id === id);
+    return claim ? [`- ${claim.id} (${claim.status}): ${claim.text}`, ...cite('code', claim.code), ...cite('docs', claim.docs)] : [];
+  });
+  const interview = dossier.interview;
+  return [
+    `# ${topic.title}`, '',
+    `Subject: ${subject}`, `Topic: ${topic.id}`, `Kind: ${topic.kind}`, `Question: ${topic.question}`, `Example: ${topic.example}`, `Signal: ${topic.signal}`, '',
+    '## Claims', '', ...claims, '',
+    '## Summary', '', dossier.summary, '',
+    ...interview ? ['## Interview', '', `Audience: ${interview.audience}`, `Goal: ${interview.goal}`, `Remember: ${interview.remember}`,
+      `Compare: ${interview.compare}`, `Scope: ${interview.scope}`, `Why: ${interview.why}`, 'Assumptions:',
+      ...interview.assumptions.map(a => `- ${a}`), ''] : [],
+  ].join('\n');
+}
 // init <slug> makes <root>/<slug>/work; init <path> (absolute or containing a separator) uses that path.
 function cmdInit(pos: string[], o: Options) {
+  const chosen = chosenTopic(o);
   const arg = pos[1] || 'concept', byPath = isPathArg(arg);
   const work = byPath ? path.resolve(arg) : slugWorkDir(slugify(arg));
   const slug = notDevice(slugify(byPath ? path.basename(path.basename(work) === 'work' ? path.dirname(work) : work) : arg), 'slug');
@@ -362,9 +409,14 @@ function cmdInit(pos: string[], o: Options) {
       music: { enabled: true, volume: 0.42 },
       chapters: [{ id: '01-hook', title: 'The question', scene: 'scenes/01-hook.html', visual: 'Describe what the viewer sees.',
         narration: 'Replace this narration. Put {curve} cue markers where an animation should start.', text: '' }],
+      ...chosen ? { subject: chosen.subject, topic: chosen.topic.id } : {},
     };
     putFile(sbf, JSON.stringify(sb, null, 2));
     putFile(path.join(work, 'scenes', '01-hook.html'), sceneTemplate(style, sb.chapters[0]!, 1));
+  }
+  if (chosen) {
+    putFile(path.join(work, 'topic.md'), topicBrief(chosen));
+    log(`topic: ${path.join(work, 'topic.md')}`);
   }
   log(`work dir: ${work}`);
   log(`style: ${loadSB(work).style}`);
@@ -665,6 +717,38 @@ function ttsGates(work: string, sb: Storyboard, skipAudit: boolean) {
   if (skipAudit) return;
   const report = checkTerms(work, sb, budget);
   if (!report.pass) die(`${report.reasons.join('\n')}\n${termsFix(work)}`);
+}
+function cmdDiscover(pos: string[], o: Options) {
+  const subject = subjectOf(pos[1]), root = conceptRoot(), dir = subjectDir(root, subject);
+  fs.mkdirSync(dir, { recursive: true });
+  within(root, dir, `subject folder ${dir}`);
+  if (o.check) {
+    const report = checkDossier(dir);
+    putFile(path.join(dir, 'discover-report.json'), JSON.stringify(report, null, 2));
+    console.table({ status: report.pass ? 'PASS' : 'FAIL', claims: report.claims, verified: report.verified, contradicted: report.contradicted,
+      distinctions: report.distinctions, topics: report.topics, kinds: report.kinds, stale: report.stale });
+    if (!report.pass) die(`${report.reasons.join('\n')}\n${discoverFix(subject)}`);
+    return;
+  }
+  const sourceFile = path.join(dir, 'source.json'), repoArg = option(o, 'repo');
+  let source: Source;
+  if (repoArg !== undefined) {
+    const repo = path.resolve(repoArg);
+    if (!fs.existsSync(repo) || !fs.statSync(repo).isDirectory()) die(`--repo ${repo} is not an existing directory`);
+    source = { repo, commit: repoCommit(repo) };
+    putFile(sourceFile, JSON.stringify(source, null, 2));
+  } else {
+    const saved = readJSON<Partial<Source>>(sourceFile);
+    if (typeof saved?.repo !== 'string' || !(saved.commit === null || typeof saved.commit === 'string')) {
+      die(`no repository recorded for ${subject}; run ${cli('discover', subject, '--repo', 'PATH', ...rootArgs())}`);
+    }
+    source = { repo: saved.repo, commit: saved.commit };
+  }
+  const methodFile = path.join(HERE, '..', 'references', 'discover.md');
+  if (!fs.existsSync(methodFile)) die(`missing ${methodFile}, the discover method that ships with the skill; reinstall or update the skill`);
+  const file = path.join(dir, 'discover-prompt.md');
+  putFile(file, discoverPrompt(source, subject, fs.readFileSync(methodFile, 'utf8'), dir));
+  console.log(file);
 }
 async function voice(work: string, sb: Storyboard, o: Options) {
   // tts writes only in audio/, audio/<id> and audio/<id>/failed. Each is resolved on its own: a leaf that links back
@@ -1381,7 +1465,8 @@ const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>; native Windo
 '<skill>\\scripts\\kinesis.ts' <command> in PowerShell, "<skill>\\scripts\\kinesis.cmd" <command> in cmd)
   help
   doctor [--install]
-  init <slug|workdir> --title "Title" [--plain]
+  discover <subject> [--repo PATH] [--check]
+  init <slug|workdir> --title "Title" [--plain] [--subject S --topic ID]
   intake <slug> [request ("…" | --file F) [--draft] [--force] | answer <id> ("…" | --file F)] [--check]
   plan <slug> [show <id> | add <id> --title T --question Q [--depth D] [--after ID|--before ID|--first]
               | set <id> [--title T] [--question Q] [--depth D | --depth=] | must|avoid <id> "point" | unmust|unavoid <id> <n>
@@ -1406,6 +1491,9 @@ Switches (--force, --prune, --skip-audit, …) take no value. --skip-audit skips
 Storyboard music: { enabled, volume, seed, mood, file }. Moods: calm, curious, tense, resolve; a chapter
 "mood" overrides music.mood. seed defaults to a hash of the slug. file plays your own track instead.
 Every command accepts --out DIR and a work directory instead of a slug.
+Dossiers live under <root>/_subjects/<subject>: discover writes source.json and discover-prompt.md there,
+--check checks dossier.json and writes discover-report.json. init --subject S --topic ID needs a passing,
+current check and writes work/topic.md.
 Output root: --out, then KINESIS_OUT, then ~/Videos/kinesis.
 KINESIS_JOBS sets worker count. Default style: 3blue. --plain selects plain.
 final takes no partial flags (--only, --no-stitch, --skip-audit, --no-check) and publishes only
@@ -1418,7 +1506,7 @@ if (import.meta.main) {
   const { pos, o } = parseArgs(process.argv.slice(2));
   outputRoot = option(o, 'out');
   const cmds: Record<string, (pos: string[], o: Options) => void | Promise<void>> = {
-    init: cmdInit, intake: cmdIntake, plan: cmdPlan, scaffold: cmdScaffold, terms: cmdTerms, tts: cmdTts, frame: cmdFrame,
+    init: cmdInit, discover: cmdDiscover, intake: cmdIntake, plan: cmdPlan, scaffold: cmdScaffold, terms: cmdTerms, tts: cmdTts, frame: cmdFrame,
     storyboard: cmdStoryboard, render: cmdRender, stitch: cmdStitch, audit: cmdAudit, final: cmdFinal, brief: cmdBrief, doctor: cmdDoctor,
   };
   const fn = cmds[pos[0] || 'help'];

@@ -9,6 +9,11 @@
 - Make switches (`--force`, `--prune`, `--skip-audit`, …) refuse a value, so `--skip-audit=false` is an error rather than a skip.
 - Upgrading from 0.2.0: projects without `intake.json` keep working with the strict newcomer budget (150 spoken words per term, 3 proper nouns) and the term audits they already have. Once a project has `intake.json`, `terms`, `tts` and `final` refuse until intake passes.
 - Document the light-model choice per agent in `references/harnesses.md`.
+- Add step 1, Understand the subject, before intake. For a code repository, the agent maps the subject from its code before it asks the user anything.
+- Add `kinesis discover <subject> --repo PATH` for code repositories. It writes a discovery prompt that follows `references/discover.md`: weight by code and by surface, owner emphasis, self-measurement, baseline against named rivals, built against the grain, docs against code, one trace end to end, and first use.
+- Add `discover --check`. It opens every cited `path:line` in the repository and confirms the quoted text is there. It also confirms that every distinction names a rival and rests on code, that the slate holds start, how-to and inside topics, and that the dossier matches the repository's current commit.
+- Keep dossiers in `<root>/_subjects/<subject>/`, which `final` leaves alone, so one discovery serves many videos.
+- Add `init --subject S --topic ID`. It requires a checked dossier and writes `work/topic.md` with the topic and its cited claims, which feed the intake request and the chapter plan.
 
 ## 0.2.0
 

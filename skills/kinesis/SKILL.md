@@ -28,6 +28,7 @@ First run: `sh <skill>/scripts/kinesis doctor`. If any line says `FAIL`, stop an
 Read [teaching.md](references/teaching.md) for the thirteen teaching rules and their audit.
 Read [scenes.md](references/scenes.md) for the runtime API and [3blue.md](references/3blue.md) for the default math style.
 Read [harnesses.md](references/harnesses.md) for how your agent runs subagents.
+Read [discover.md](references/discover.md) when the subject is a code repository.
 Use `--plain` at `init` for diagrams of systems or agents.
 
 ## Workflow
@@ -35,21 +36,29 @@ Use `--plain` at `init` for diagrams of systems or agents.
 CAUTION: `final` replaces published outputs and deletes `work/` and `draft/` unless `--keep` is set. Confirm before it runs.
 On Windows, ask the user to close the video in any player before `final` or `render`; a locked `.mp4` fails after short retries.
 
-1. **Intake (every new video).** Run `init <slug> --title "Title"`, then `intake <slug> request "<the user's request, verbatim>"`. Put the request in a file and pass `--file F` instead when it holds quotes or `& | < > ^`, which shells change. Add `--draft` when the request names a specific product, API, tool or workflow.
+1. **Understand the subject.** A video made from a README repeats what its viewers already know, so learn the subject at its source before you plan.
+   - **A code repository.** Discover before you ask:
+     1. Run `discover <subject> --repo PATH`.
+     2. Follow [discover.md](references/discover.md) yourself, or give `<root>/_subjects/<subject>/discover-prompt.md` to a fresh-context subagent.
+     3. Fix `dossier.json` until `discover <subject> --check` passes.
+     4. Show the user the map, the slate of topics (start, how-to, inside, why) and the questions the dossier lists. Let them pick one topic per video.
+     5. One dossier serves many videos. It lives in `<root>/_subjects/<subject>/` and outlives `final`.
+   - **Any other subject.** Verify uncertain claims at their source before intake.
+2. **Intake (every new video).** Run `init <slug> --title "Title"`, adding `--subject <subject> --topic <id>` for a repository topic. That writes `work/topic.md` with the topic's question, example and cited claims. Then run `intake <slug> request "<the user's request, verbatim>"`. Put the request in a file and pass `--file F` instead when it holds quotes or `& | < > ^`, which shells change. Add `--draft` when the request names a specific product, API, tool or workflow.
    - With `--draft`, give `work/intake-prompt.md` to a fresh-context subagent on the **lightest model your agent offers**; [harnesses.md](references/harnesses.md) says how to pick one. It writes `work/intake-questions.json` with up to four more questions. Do not draft them yourself. Without subagents, ask the user to paste the prompt into a new session on a small model and save the JSON reply.
    - Run `intake <slug>`. It prints the questions, always starting with the fixed `depth` question. Ask the user each one word for word, with its example hints, using your agent's way of asking the user a question. Never answer for the user, never carry a depth over from another video, and never infer it from the request.
    - Record each reply verbatim with `intake <slug> answer <id> "<their words>"`. Use `--file F` for a reply with quotes or `& | < > ^`, and put `--` before a reply that starts with `--`. A reply belongs to the question as it was shown. If a question changes, `intake` asks for that reply again.
    - Run `intake <slug>` again. Give the new `work/intake-prompt.md` to a fresh light-model subagent. It writes `work/depth.json`: a summary, what the viewer already knows, what to explain, cover or skip, what may appear on screen (code, requests…), the term budget and, if the user gave one, the length in minutes.
    - Run `intake <slug> --check`. Show the user the printed profile, and redo the answers if they disagree. A new request needs `request --force`, which also deletes the old questions, replies and profile.
    - Once `intake.json` exists, `terms`, `tts` and `final` refuse until intake passes. A project made before intake existed has no `intake.json` and keeps the strict newcomer budget.
-2. **Plan chapters.** Propose an outline that covers every `mustCover` item at the profile's depth, sized to `minutes` when the profile has it. For each chapter, run `plan <slug> add <id> --title "…" --question "what it answers"`. Add each `mustCover` item as a `must` point of the chapter that covers it, and add an optional per-chapter `--depth`. Show `plan <slug>` to the user and apply their changes with `set`, `must`, `avoid`, `move`, `add` and `rm`. Verify uncertain claims.
-3. **Storyboard.** Run `plan <slug> sync --prune`. It creates the chapters in plan order, moves `init`'s placeholder chapter to `storyboard.removed.json`, and scaffolds a scene for each new chapter. Write each chapter in `work/storyboard.json` to its plan entry, using strict JSON and one idea per chapter. Run `plan <slug> done <id,…|all>` for each chapter written. A plan change marks only that chapter stale, and a new depth profile marks every chapter stale; rewrite those chapters and run `done` again. `tts` and `final` refuse while any chapter is new, unwritten, stale or out of order.
-4. **Audit terms.** Run `terms <slug>`. Give `work/terms-prompt.md` to a fresh-context subagent. It writes `work/terms.json`. Run `terms <slug> --check`. Fix the script and repeat with a fresh subagent until PASS. The auditor hears the script as the viewer described in `depth.json`. Of the terms that viewer already knows, only those the script says are left off the list. The budget comes from the profile: between 40 and 150 spoken words per new term, and between 3 and 15 proper nouns. Narration and profile changes invalidate the audit.
-5. **Build scenes.** Edit each scene; `scaffold <slug>` creates any that are missing. Keep one focal point and leave the caption area below y=930 clear.
-6. **Voice.** Run `tts <slug>`. This lints narration, checks the intake, plan and term gates (`--skip-audit` skips only the term gate), voices changed chapters, and writes word times and cues. Use `V.cue('name', fallback)` to time motion. `render` and `frame` refuse a take whose narration changed since the last `tts` run; run `tts` again.
-7. **Review drafts.** Run `frame <slug> <id> <times…>`, `render <slug>`, then `audit <slug>`. Read the frame and audit PNGs. Watch the draft. Fix sync, static stretches, abrupt jumps, busy motion, caption overlap, and scene errors. Repeat. Apply the teaching audit too. `stitch` refuses clips whose timing, cues, words, or resolution changed, and prints the `render` command that redoes them.
-8. **Finish.** Run `final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]` only after the draft passes review. It refuses `--only`, `--no-stitch`, `--skip-audit`, and `--no-check`. It publishes nothing if a scene errors, a take is missing, or a chapter has no audit result.
-9. **Report.** Give the final path, duration, chapter timestamps, and any intentional audit flags.
+3. **Plan chapters.** For a repository topic, build each chapter on the claims in `work/topic.md`, and state what the code does, not what the docs say. Propose an outline that covers every `mustCover` item at the profile's depth, sized to `minutes` when the profile has it. For each chapter, run `plan <slug> add <id> --title "…" --question "what it answers"`. Add each `mustCover` item as a `must` point of the chapter that covers it, and add an optional per-chapter `--depth`. Show `plan <slug>` to the user and apply their changes with `set`, `must`, `avoid`, `move`, `add` and `rm`. Verify uncertain claims.
+4. **Storyboard.** Run `plan <slug> sync --prune`. It creates the chapters in plan order, moves `init`'s placeholder chapter to `storyboard.removed.json`, and scaffolds a scene for each new chapter. Write each chapter in `work/storyboard.json` to its plan entry, using strict JSON and one idea per chapter. Run `plan <slug> done <id,…|all>` for each chapter written. A plan change marks only that chapter stale, and a new depth profile marks every chapter stale; rewrite those chapters and run `done` again. `tts` and `final` refuse while any chapter is new, unwritten, stale or out of order.
+5. **Audit terms.** Run `terms <slug>`. Give `work/terms-prompt.md` to a fresh-context subagent. It writes `work/terms.json`. Run `terms <slug> --check`. Fix the script and repeat with a fresh subagent until PASS. The auditor hears the script as the viewer described in `depth.json`. Of the terms that viewer already knows, only those the script says are left off the list. The budget comes from the profile: between 40 and 150 spoken words per new term, and between 3 and 15 proper nouns. Narration and profile changes invalidate the audit.
+6. **Build scenes.** Edit each scene; `scaffold <slug>` creates any that are missing. Keep one focal point and leave the caption area below y=930 clear.
+7. **Voice.** Run `tts <slug>`. This lints narration, checks the intake, plan and term gates (`--skip-audit` skips only the term gate), voices changed chapters, and writes word times and cues. Use `V.cue('name', fallback)` to time motion. `render` and `frame` refuse a take whose narration changed since the last `tts` run; run `tts` again.
+8. **Review drafts.** Run `frame <slug> <id> <times…>`, `render <slug>`, then `audit <slug>`. Read the frame and audit PNGs. Watch the draft. Fix sync, static stretches, abrupt jumps, busy motion, caption overlap, and scene errors. Repeat. Apply the teaching audit too. `stitch` refuses clips whose timing, cues, words, or resolution changed, and prints the `render` command that redoes them.
+9. **Finish.** Run `final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]` only after the draft passes review. It refuses `--only`, `--no-stitch`, `--skip-audit`, and `--no-check`. It publishes nothing if a scene errors, a take is missing, or a chapter has no audit result.
+10. **Report.** Give the final path, duration, chapter timestamps, and any intentional audit flags. For a repository topic, set the topic's `status` to `made` and its `video` to the final path in `dossier.json`.
 
 ## Storyboard and narration
 
@@ -165,7 +174,8 @@ Use local assets only. `init` copies KaTeX and its fonts into `work/runtime/kate
 | Command | Purpose |
 |---|---|
 | `doctor [--install]` | Check Bun, ffmpeg, Chromium, the Fish key, and Fish reachability |
-| `init <slug\|workdir> --title "…" [--plain]` | Create the storyboard and local runtime |
+| `discover <subject> --repo PATH` / `discover <subject> --check` | Write the repository discovery prompt / check the dossier against the code |
+| `init <slug\|workdir> --title "…" [--plain] [--subject S --topic ID]` | Create the storyboard and local runtime |
 | `intake <slug> [request "…" [--draft] [--force] \| answer <id> "…"] [--file F] [--check]` | Run the per-video clarifying questions and depth profile |
 | `plan <slug> …` | Steer the chapter outline (see Plan API) |
 | `terms <slug>` / `terms <slug> --check` | Prepare the fresh-context term audit / enforce it |
@@ -184,6 +194,7 @@ The output root is `--out DIR`, then `$KINESIS_OUT` (`$env:KINESIS_OUT` in Power
 The first command installs the CLI's packages into a cache (`~/.cache/kinesis/deps`, or `%LOCALAPPDATA%\kinesis\deps` on Windows) and needs the network.
 
 ```text
+<root>/_subjects/<subject>/      source.json, discover-prompt.md, dossier.json, discover-report.json (kept by final)
 <root>/<slug>/
   work/                         storyboard.json, intake.json, depth.json, plan.json, terms files, runtime/, scenes/, audio/, audits
   work/<draft|final>/clips/     chapter clips and their meta

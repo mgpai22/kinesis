@@ -34,6 +34,8 @@ export interface Storyboard {
   captions: { burn?: boolean };
   music: { enabled: boolean; volume: number; seed?: number; mood?: Mood; file?: string };   // file: own track, relative to work dir or absolute; overrides seed and moods
   chapters: Chapter[];
+  subject?: string;
+  topic?: string;
 }
 
 // work/audio/<id>/<gen>/take.json. Times are seconds from the start of that chapter's take (no lead added).

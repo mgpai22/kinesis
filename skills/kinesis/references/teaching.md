@@ -40,6 +40,7 @@ The short quotations above are Grant Sanderson's words, as quoted in Lukoszko's 
 ## Checklist before narration
 
 - [ ] The term audit passes the budget in `depth.json`.
+- [ ] The video says at least one thing that is not in the subject's README, names one tradeoff, and rests each chapter on a claim checked at its source.
 - [ ] Chapter one introduces one concrete example, and every later chapter returns to it.
 - [ ] A picture introduces each new term before the narrator says its name.
 - [ ] Every chapter answers one question the viewer can repeat in one sentence.

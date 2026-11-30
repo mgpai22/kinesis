@@ -180,6 +180,8 @@ Make an explainer video of how KV caching works.
 
 Or type `/kinesis how KV caching works` where your agent supports slash commands (`/kinesis:kinesis` for the Claude Code plugin). Ask for `--plain` for diagrams of systems or agents. Output goes to `~/Videos/kinesis/<slug>/<Title>.mp4` (`%USERPROFILE%\Videos\kinesis\…` on Windows), or `--out DIR`, or `$KINESIS_OUT` (`$env:KINESIS_OUT` in PowerShell).
 
+Text the viewer hears or reads follows the writing rules in [unslop.md](skills/kinesis/references/unslop.md). `tts`, `final` and `lesson` refuse the patterns a script can find, such as "delve" or dashes.
+
 ## How it works
 
 ```text
@@ -232,6 +234,45 @@ A piano and pad score made for each video, ducked under the voice. Set these in 
 ```json
 "music": { "volume": 0.35, "seed": 7 },
 "chapters": [{ "id": "01-hook", "mood": "curious" }, { "id": "02-how", "mood": "calm" }, { "id": "03-cost", "mood": "tense" }]
+```
+
+## Quiz (opt-in)
+
+A chapter may carry a `quiz`: questions that test the idea, not the wording. Without it nothing changes. With it, `lesson` writes one self-contained page, `<Title> - quiz.html`, beside the video: no player, no network, YouTube-style timestamps that open the video at the moment to rewatch.
+
+![A predict card after Reveal: the frame before the cue, the answer, a self-grade checklist and a timestamp to rewatch](docs/images/lesson-quiz.jpg)
+
+```json
+{ "id": "02-combine", "narration": "Add the two waves {combine} and the peaks line up. {cancel} Shift one, and they cancel.",
+  "quiz": [
+    { "kind": "predict", "pause": "combine", "prompt": "What does the combined curve look like?", "answer": "Twice as tall, same shape.", "points": ["peaks add", "the shape stays"] },
+    { "kind": "explain", "prompt": "Why does shifting one wave flatten the sum?", "points": ["a peak meets a trough", "equal and opposite heights add to zero"], "replay": "cancel" },
+    { "kind": "apply", "prompt": "Two speakers play the same tone. Where in the room is it quiet?", "points": ["the paths differ by half a wavelength", "so a peak meets a trough"] },
+    { "kind": "spot", "prompt": "Two waves cancel. What happened?", "options": [
+      { "text": "Each point added to zero", "correct": true },
+      { "text": "The waves destroyed each other", "why": "Both waves are still there; only their sum is flat.", "replay": "cancel" }] }
+  ] }
+```
+
+| Kind | The learner | Fields |
+|---|---|---|
+| `predict` | sees the frame just before the `pause` cue and says what happens next | `pause`, `prompt`, `answer`; optional `points` |
+| `explain` | answers a why question, then ticks the key points covered | `prompt`, `points`; optional `answer` |
+| `apply` | reasons through a case the video did not show | `prompt`, `points`; optional `answer` |
+| `spot` | picks among options whose wrong ones are common misconceptions | `prompt`, `options`: one `correct`, the others with `why` |
+
+- `replay` (any card, any `spot` option) names a `{cue}`: the timestamp runs from that cue to the next one. Without it, the timestamp covers the chapter.
+- `id` is optional and defaults to `<kind>-<n>`. Set it before you reorder or remove cards of one kind, or the learner's history moves to another card.
+- Reviews are spaced per chapter and each review shows that chapter's next card. Progress stays in the browser.
+- **Ask a question**, at the foot of each card, opens a box for a question about that card.
+- **Copy for agent** copies answers, self-grades, picked misconceptions and questions, with chapter ids and cue names. Paste it to the agent that wrote the video.
+- The page has a dark and a light theme. **System | Light | Dark** at the top picks one; System follows the OS.
+
+`lesson` reads the work directory and the last render's timeline, so run it after `render`, or after `final --keep`:
+
+```sh
+sh <skill>/scripts/kinesis final <slug> --keep
+sh <skill>/scripts/kinesis lesson <slug>
 ```
 
 ## Updating

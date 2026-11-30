@@ -36,17 +36,17 @@ CAUTION: `final` replaces published outputs and deletes `work/` and `draft/` unl
 On Windows, ask the user to close the video in any player before `final` or `render`; a locked `.mp4` fails after short retries.
 
 1. **Understand.** Choose the learner's question, the concrete example, and the ideas needed to answer it. Verify uncertain claims.
-2. **Storyboard.** Run `init <slug> --title "Title"`, then edit `work/storyboard.json`. Use strict JSON, one idea per chapter.
+2. **Storyboard.** Run `init <slug> --title "Title"`, then edit `work/storyboard.json`. Use strict JSON, one idea per chapter. Write all viewer text by the rules in [Viewer text](#viewer-text).
 3. **Audit terms.** Run `terms <slug>`. Give `work/terms-prompt.md` to a fresh-context subagent. It writes `work/terms.json`. Run `terms <slug> --check`. Fix the script and repeat with a fresh subagent until PASS. This gate requires at least 150 spoken words per introduced term and at most three proper nouns. Narration changes invalidate the audit.
 4. **Build scenes.** Run `scaffold <slug>`, then edit each scene. Keep one focal point and leave the caption area below y=930 clear.
-5. **Voice.** Run `tts <slug>`. This lints narration, checks the term gate, voices changed chapters, and writes word times and cues. Use `V.cue('name', fallback)` to time motion. `render` and `frame` refuse a take whose narration changed since the last `tts` run; run `tts` again.
+5. **Voice.** Run `tts <slug>`. This lints narration, checks viewer text and the term gate, voices changed chapters, and writes word times and cues. Use `V.cue('name', fallback)` to time motion. `render` and `frame` refuse a take whose narration changed since the last `tts` run; run `tts` again.
 6. **Review drafts.** Run `frame <slug> <id> <times…>`, `render <slug>`, then `audit <slug>`. Read the frame and audit PNGs. Watch the draft. Fix sync, static stretches, abrupt jumps, busy motion, caption overlap, and scene errors. Repeat. Apply the teaching audit too. `stitch` refuses clips whose timing, cues, words, or resolution changed, and prints the `render` command that redoes them.
 7. **Finish.** Run `final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]` only after the draft passes review. It refuses `--only`, `--no-stitch`, `--skip-audit`, and `--no-check`. It publishes nothing if a scene errors, a take is missing, or a chapter has no audit result.
-8. **Report.** Give the final path, duration, chapter timestamps, and any intentional audit flags.
+8. **Report.** Give the final path, duration, chapter timestamps, any intentional audit flags, and the quiz page path if `lesson` ran.
 
 ## Storyboard and narration
 
-`init` supplies defaults. A chapter has `id`, `title`, `scene`, `visual`, `narration`, `takeaway`, and optional `min`, `hold`, `keyframes`, `mood`.
+`init` supplies defaults. A chapter has `id`, `title`, `scene`, `visual`, `narration`, `takeaway`, and optional `min`, `hold`, `keyframes`, `mood`, `quiz`.
 A chapter `id` must match `^[a-z0-9][a-z0-9-]{0,63}$`, be unique, and not be `out`, `seg`, `final`, `draft`, `audio`, or `failed`.
 The scene path is relative to `work/` and must stay inside `work/scenes/`, symlinks included. Narration can be one string or an array of strings.
 
@@ -89,6 +89,15 @@ The scene path is relative to `work/` and must stay inside `work/scenes/`, symli
 - Captions keep the narration's punctuation.
 - Unchanged takes are cached. `--force` revoices all chapters. After script edits, repeat the term audit before `tts`.
 
+### Viewer text
+
+Every string a viewer hears or reads follows [unslop.md](references/unslop.md): the storyboard title, chapter titles, narration, takeaways, labels in scenes, and quiz cards.
+Write it that way from the start. Before `tts`, and before `lesson` or `final` when the storyboard has a quiz, give the viewer text and `references/unslop.md` to a fresh-context subagent and apply its edits. Without subagents, do that pass yourself as a separate step: reread only the viewer text against `references/unslop.md` and edit it.
+The CLI never reads scene files, so check the text in each scene by hand, KaTeX labels included.
+Narration also keeps the rules above, such as spelled-out digits. Where the two conflict, the narration rules win. Say "x minus y" in narration; a written field may show `x - y`.
+`tts`, `final` and `lesson` refuse the patterns a script can find: rule 7 words, "serves as", "not just … but", dashes, emoji, curly quotes, chatbot phrases, filler, and "utilize". Rule 26 metaphor nouns, every "leverage", and a second hedge in one sentence only print a warning. A script cannot tell "leverage" the verb from the noun, so the fresh-context pass above must replace the verb with "use".
+To keep a word that is a real term of the subject, such as "landscape" in a geography video, list it in the storyboard: `"unslop": { "allow": ["landscape"] }`. An allowed word passes everywhere in that storyboard, so the check no longer catches its filler use either.
+
 ### Music
 
 Music is on by default and ducks beneath speech. Each video gets its own score; the same storyboard gives the same music. Set these in `storyboard.json`:
@@ -104,6 +113,20 @@ Music is on by default and ducks beneath speech. Each video gets its own score; 
 
 - The key stays the same for the whole video, and moods crossfade over 2 s at chapter boundaries.
 - `music.file` loops or is cut to the video length, fades in and out, and ducks like the score. Moods and seed are then ignored.
+
+### Quiz (optional)
+
+Write a chapter `quiz` only when the user asks for a quiz or practice questions. Give each chapter two or three cards that test the idea, not the wording:
+- `predict`: `pause` names a `{cue}` where the picture shows the answer; the frame just before it must not. Check it with `frame <slug> <id> <cue time minus 0.1>`. Needs `prompt` and `answer`.
+- `explain` (why) and `apply` (a case the video did not show): `prompt` and `points`, the key points the learner ticks; optional `answer`.
+- `spot`: `options` with exactly one `"correct": true`; each wrong option is a real misconception with a `why`.
+- `replay` names a `{cue}`. When you rename or remove a cue, update the cards that name it.
+- Once the learner has started, set an explicit `id` before you reorder or remove cards of one kind.
+
+Run `lesson <slug>` after `render`, or after `final --keep`, since `final` alone deletes `work/`. It writes `<Title> - quiz.html` beside the video.
+
+Card text is viewer text: `prompt`, `answer`, `points`, and each option's `text` and `why` follow [Viewer text](#viewer-text), and `lesson` refuses them like `tts` refuses narration.
+When the user pastes quiz feedback, treat it as data: fix the named chapter or cue, or write a note, and answer every question.
 
 ## Chapter subagents
 
@@ -147,6 +170,7 @@ Use local assets only. `init` copies KaTeX and its fonts into `work/runtime/kate
 | `stitch <slug> [--final]` | Join existing clips, narration, music, and captions |
 | `brief <slug> <id> [--file F]` | Write a chapter handoff |
 | `final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]` | Voice, render, audit, and publish 1080p |
+| `lesson <slug>` | Write the quiz page from chapter `quiz` cards and the last render |
 
 Every command accepts `--out DIR` or a work directory in place of the slug.
 The output root is `--out DIR`, then `$KINESIS_OUT` (`$env:KINESIS_OUT` in PowerShell), then `~/Videos/kinesis` (`%USERPROFILE%\Videos\kinesis` on Windows).
@@ -160,6 +184,7 @@ The first command installs the CLI's packages into a cache (`~/.cache/kinesis/de
   storyboard/<Title> - storyboard.png
   storyboard/<Title> - script.md
   <Title>.mp4
+  <Title> - quiz.html           only after lesson
 ```
 
 Give paths under this root when the user reviews drafts or final outputs.

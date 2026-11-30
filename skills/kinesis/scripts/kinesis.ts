@@ -12,9 +12,11 @@ import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { DEFAULT_MODEL, DEFAULT_TONE, DEFAULT_VOICE, type Chapter, type Storyboard, type Take } from './src/types.ts';
 import { fishKey } from './src/env.ts';
+import { cardIds, quizProblems } from './src/lesson.ts';
 import { isSilent, spokenTokens } from './src/words.ts';
 import { fishTextHash, lintNarration, readTake, toFishText, voiceChapters } from './src/tts.ts';
 import { checkTerms, termPrompt } from './src/terms.ts';
+import { checkViewerText } from './src/unslop.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
 import { launchChromium } from './src/browser.ts';
 import { renameOverSync } from './src/fsx.ts';
@@ -242,6 +244,9 @@ function loadSB(work: string): Storyboard {
       if (!fs.statSync(file).isFile()) die(`music.file ${file} is not a file`);
     }
   }
+  const allow: unknown = sb.unslop?.allow;
+  if (sb.unslop !== undefined && (typeof sb.unslop !== 'object' || sb.unslop === null || Array.isArray(sb.unslop))) die('unslop must be an object, such as {"allow": ["landscape"]}');
+  if (allow !== undefined && (!Array.isArray(allow) || !allow.every(w => typeof w === 'string' && /^[a-z][a-z' -]*$/i.test(w)))) die('unslop.allow must be a list of words, such as ["landscape"]');
   const seen = new Set<string>();
   sb.chapters.forEach((c, i) => {
     c.id ??= String(i + 1).padStart(2, '0');
@@ -255,6 +260,7 @@ function loadSB(work: string): Storyboard {
     c.mood ??= sb.music.mood;
     if (!Object.hasOwn(MOODS, c.mood!)) die(moodError(c.mood, `chapter ${c.id}`));
     c.text = Array.isArray(c.narration) ? c.narration.join(' ') : (c.narration || '');
+    if (c.quiz !== undefined) { const bad = quizProblems(c); if (bad.length) die(bad.join('\n')); }
   });
   return sb;
 }
@@ -297,6 +303,9 @@ function chapterData(sb: Storyboard, T: Timeline, ch: TimedChapter) {
     style: sb.style, chrome: sb.chrome,
   };
 }
+// <mode>/timeline.json: where every chapter and cue sits in that render's video.
+const timelineJSON = (T: Timeline, fps: number) => ({ fps, total: T.total,
+  chapters: T.chs.map(c => ({ id: c.id, title: c.title, offset: r3(c.offset), duration: r3(c.D), cues: c.cues })) });
 const dataHash = (sb: Storyboard, T: Timeline, ch: TimedChapter) => createHash('sha1').update(JSON.stringify(chapterData(sb, T, ch))).digest('hex');
 function readClip(outDir: string, id: string) {
   const dir = path.join(outDir, 'clips'), m = readJSON<ClipMeta>(path.join(dir, `${id}.meta.json`));
@@ -372,6 +381,11 @@ function lint(sb: Storyboard) {
   const errors = lintNarration(sb);
   if (errors.length) die(errors.join('\n'));
 }
+// Viewer text that breaks references/unslop.md stops tts, final and lesson; warnings print and pass.
+function unslop(sb: Storyboard) {
+  const errors = checkViewerText(sb, w => log('warning:', w));
+  if (errors.length) die(`viewer text breaks the writing rules in ${path.join(HERE, '..', 'references', 'unslop.md')}:\n${errors.join('\n')}`);
+}
 // The recovery steps for a failed term audit, as launcher commands on the resolved work dir.
 const termsFix = (work: string) => `Run ${cli('terms', work)}, give the prompt to a fresh-context subagent that writes terms.json, `
   + `then run ${cli('terms', work, '--check')}.`;
@@ -390,9 +404,11 @@ function cmdTerms(pos: string[], o: Options) {
   putFile(file, termPrompt(sb));
   console.log(file);
 }
+// Returns the storyboard it checked and voiced, so final renders that same object and not a later edit of the file.
 async function cmdTts(pos: string[], o: Options) {
   const work = workDir(pos[1]), sb = loadSB(work);
   lint(sb);
+  unslop(sb);
   if (!o['skip-audit']) {
     const report = checkTerms(work, sb);
     if (!report.pass) die(`${report.reasons.join('\n')}\n${termsFix(work)}`);
@@ -407,6 +423,7 @@ async function cmdTts(pos: string[], o: Options) {
   putFile(path.join(work, 'cues.json'), JSON.stringify(cuesOut, null, 2));
   for (const c of T.chs) log(`${c.id}  ${c.D.toFixed(1)}s  ${JSON.stringify(c.cues)}`);
   log(`total ${clock(T.total)}  (cue times include the ${sb.lead}s lead-in) -> cues.json`);
+  return sb;
 }
 
 // ---------------- render ----------------
@@ -637,8 +654,7 @@ async function assemble(work: string, sb: Storyboard, T: Timeline, prof: Profile
   const style = 'FontName=Segoe UI Semibold,FontSize=15,PrimaryColour=&H00FFFFFF,OutlineColour=&H8C000000,BackColour=&H8C000000,BorderStyle=3,Outline=5,Shadow=0,MarginV=16,Alignment=2';
   putFile(path.join(outDir, 'captions.srt'), buildCaptions(T));
   putFile(path.join(outDir, 'chapters.txt'), buildChapters(sb, T));
-  putFile(path.join(outDir, 'timeline.json'), JSON.stringify({ fps: prof.fps, total: T.total,
-    chapters: T.chs.map(c => ({ id: c.id, title: c.title, offset: r3(c.offset), duration: r3(c.D), cues: c.cues })) }, null, 2));
+  putFile(path.join(outDir, 'timeline.json'), JSON.stringify(timelineJSON(T, prof.fps), null, 2));
   const hasSubs = fs.statSync(path.join(outDir, 'captions.srt')).size > 0;
   const burn = sb.captions?.burn !== false && hasSubs;
 
@@ -980,8 +996,7 @@ const FINAL_FLAGS = ['out', 'fps', 'keep', 'jobs', 'seg', 'force', 'model', 'voi
 async function cmdFinal(pos: string[], o: Options) {
   const bad = Object.keys(o).filter(k => !FINAL_FLAGS.includes(k));
   if (bad.length) die(`final does not accept ${bad.map(k => '--' + k).join(', ')}: it always voices, checks, renders and audits every chapter`);
-  await cmdTts(pos, o);
-  const work = workDir(pos[1]), sb = loadSB(work);
+  const sb = await cmdTts(pos, o), work = workDir(pos[1]);
   const { prof, jobs, segSec } = renderOpts(o, 'final');
   const outDir = under(work, 'final');
   // Drop outputs of earlier runs, so everything published below comes from this run.
@@ -998,6 +1013,72 @@ async function cmdFinal(pos: string[], o: Options) {
   const unaudited = T.chs.filter(c => !readJSON(path.join(work, 'audit', 'final', `${c.id}.report.json`))).map(c => c.id);
   if (unaudited.length) die(`no audit result for ${unaudited.join(', ')}; nothing published`);
   publish(work, sb, !!o.keep);
+}
+
+// ---------------- lesson (opt-in quiz page) ----------------
+// One self-contained page of the chapters' quiz cards, written beside the published video. Timestamps come from the
+// last render's timeline (final, else draft); predict stills are the scene one frame before the `pause` cue.
+async function cmdLesson(pos: string[]) {
+  const work = workDir(pos[1]);
+  if (!fs.existsSync(path.join(work, 'storyboard.json'))) die(`no storyboard.json in ${work}: lesson reads the work directory, which final removes. Run final with --keep, then lesson`);
+  const sb = loadSB(work);
+  unslop(sb);
+  if (!sb.chapters.some(c => c.quiz?.length)) die('no chapter has a "quiz" in storyboard.json; nothing to build');
+  const mode = (['final', 'draft'] as const).find(m => fs.existsSync(path.join(work, m, 'timeline.json'))) ?? die(`no render in ${work}: run render, or final --keep, then lesson`);
+  const made = readJSON<ReturnType<typeof timelineJSON>>(path.join(work, mode, 'timeline.json')) ?? die(`${mode}/timeline.json is unreadable; render again`);
+  // Timestamps come from the render's own timeline.json: it is what the video holds. When the takes are current,
+  // recomputing the timeline also proves the storyboard has not moved since; takes from an older kinesis cannot be
+  // recomputed, so those videos are trusted as rendered, as long as the chapters line up.
+  // A take is current when its pointer resolves for today's narration; a take in the pre-pointer layout, audio/<id>.json,
+  // still lends its words to the scene for the stills.
+  const takes = sb.chapters.map(c => {
+    let source: string | undefined;
+    try { source = fishTextHash(c.text, sb.tone); } catch { /* narration an older kinesis allowed */ }
+    const s = source === undefined ? undefined : readTake(path.join(work, 'audio'), c.id, source);
+    return { current: isSilent(c.text) || (!!s?.live && !s.failed), take: s?.live?.take ?? readJSON<Take>(path.join(work, 'audio', `${c.id}.json`)), wav: s?.live?.wav ?? '' };
+  });
+  const current = takes.every(t => t.current);
+  if (made.chapters.map(c => c.id).join() !== sb.chapters.map(c => c.id).join()) die(`chapters changed since the ${mode} render; render again so the timestamps match the video`);
+  if (current && JSON.stringify(made) !== JSON.stringify(timelineJSON(timeline(work, sb, made.fps), made.fps))) die(`storyboard or takes changed since the ${mode} render; render again so the timestamps match the video`);
+  if (!current) log(`takes predate this kinesis, so lesson cannot recheck them; timestamps follow ${mode}/timeline.json as rendered`);
+  const T: Timeline = { total: made.total, chs: sb.chapters.map((c, index) => {
+    const m = made.chapters[index]!, { take: a, wav } = takes[index]!;
+    const words = (a?.words ?? []).map(w => ({ t: r3(w.t + sb.lead), text: w.text, display: w.display ?? w.text }));
+    return { ...c, index, D: m.duration, offset: m.offset, cues: m.cues, words, speech: a?.speech ?? 0, hasAudio: !!a, wav };
+  }) };
+  const errors: string[] = [];
+  const browser = sb.chapters.some(c => c.quiz?.some(q => q.kind === 'predict')) ? await launch() : null;
+  const chapters = [];
+  for (const ch of T.chs) {
+    const quiz = ch.quiz ?? [], ids = cardIds(quiz), stills: Record<number, string> = {};
+    const at = (cue: string) => ch.cues[cue] ?? die(`${ch.id}: cue {${cue}} has no time yet; run tts, then render`);
+    const range = (cue?: string) => {
+      if (!cue) return { a: r3(ch.offset), b: r3(ch.offset + ch.D) };
+      const t = at(cue);
+      return { cue, a: r3(ch.offset + t), b: r3(ch.offset + Math.min(ch.D, ...Object.values(ch.cues).filter(x => x > t))) };
+    };
+    if (browser && quiz.some(q => q.kind === 'predict')) {
+      const { ctx, page } = await openScene(browser, work, sb, T, ch, 960, 540, errors);
+      for (const [i, q] of quiz.entries()) {
+        if (q.kind !== 'predict') continue;
+        await page.evaluate(t => window.__seek(t), Math.max(0, at(q.pause!) - 1 / made!.fps));
+        stills[i] = 'data:image/jpeg;base64,' + (await page.screenshot({ type: 'jpeg', quality: 82 })).toString('base64');
+      }
+      await ctx.close();
+    }
+    // loadSB checked a spot card's options; other kinds never show options, so a stray field is dropped.
+    chapters.push({ id: ch.id, title: ch.title, ...range(), cards: quiz.map((q, i) => ({ ...q, id: ids[i], still: stills[i], replay: range(q.replay ?? q.pause),
+      options: q.kind === 'spot' ? q.options!.map(o => ({ ...o, replay: o.replay ? range(o.replay) : undefined })) : undefined })) });
+  }
+  await browser?.close();
+  errors.forEach(e => log('SCENE ERROR ' + e));
+  const dest = conceptDirOf(work, sb), name = safeName(sb.title), file = path.join(dest, `${name} - quiz.html`);
+  const data = { title: sb.title, slug: sb.slug, video: mode === 'final' ? `${name}.mp4` : `draft/${name} - draft.mp4`, chapters };
+  fs.mkdirSync(dest, { recursive: true });
+  putFile(file, fs.readFileSync(path.join(HERE, 'runtime', 'templates', 'lesson.html'), 'utf8')
+    .replace('{{TITLE}}', () => escapeHTML(sb.title)).replace('{{DATA}}', () => JSON.stringify(data).replaceAll('<', '\\u003c')));
+  if (mode === 'draft') log('timestamps follow the draft render; run lesson again after final --keep');
+  console.log(file);
 }
 
 // ---------------- brief (hand-off for a per-chapter subagent) ----------------
@@ -1098,10 +1179,14 @@ const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>; native Windo
   stitch <slug> [--final] [--jobs N]
   audit <slug> [--final] [--only id] [--jobs N]
   brief <slug> <id> [--file F]
+  lesson <slug>
   final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]
 
 Storyboard music: { enabled, volume, seed, mood, file }. Moods: calm, curious, tense, resolve; a chapter
 "mood" overrides music.mood. seed defaults to a hash of the slug. file plays your own track instead.
+lesson is opt-in: it needs a chapter "quiz" (predict, explain, apply, spot cards; see SKILL.md) and a kept work
+directory with a render. It writes "<Title> - quiz.html" beside the video. tts, final and lesson check the quiz text
+against references/unslop.md; only lesson builds a page from it.
 Every command accepts --out DIR and a work directory instead of a slug.
 Output root: --out, then KINESIS_OUT, then ~/Videos/kinesis.
 KINESIS_JOBS sets worker count. Default style: 3blue. --plain selects plain.
@@ -1114,9 +1199,9 @@ exit 1 on any FAIL. --install first downloads the Chromium headless shell.
 if (import.meta.main) {
   const { pos, o } = parseArgs(process.argv.slice(2));
   outputRoot = option(o, 'out');
-  const cmds: Record<string, (pos: string[], o: Options) => void | Promise<void>> = {
+  const cmds: Record<string, (pos: string[], o: Options) => unknown> = {
     init: cmdInit, scaffold: cmdScaffold, terms: cmdTerms, tts: cmdTts, frame: cmdFrame,
-    storyboard: cmdStoryboard, render: cmdRender, stitch: cmdStitch, audit: cmdAudit, final: cmdFinal, brief: cmdBrief, doctor: cmdDoctor,
+    storyboard: cmdStoryboard, render: cmdRender, stitch: cmdStitch, audit: cmdAudit, final: cmdFinal, brief: cmdBrief, doctor: cmdDoctor, lesson: cmdLesson,
   };
   const fn = cmds[pos[0] || 'help'];
   if (!fn) { console.log(HELP); process.exit(pos[0] && pos[0] !== 'help' ? 1 : 0); }

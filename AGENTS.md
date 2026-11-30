@@ -11,7 +11,7 @@
 
 ## Rules
 
-- One version in five places: `.claude-plugin/plugin.json` `version`, `.antigravity-plugin/plugin.json` `version`, SKILL.md `metadata.version`, `skills/kinesis/scripts/package.json` `version`, and the top `##` heading of CHANGELOG.md. Change all five together.
+- One version in five places: `.claude-plugin/plugin.json` `version`, `.antigravity-plugin/plugin.json` `version`, SKILL.md `metadata.version`, `skills/kinesis/scripts/package.json` `version`, and the first version heading (`## X.Y.Z`) of CHANGELOG.md. Change all five together. An `## Unreleased` section above it holds changes not yet released.
 - No symlinks under `skills/`. Codex drops them when it copies a plugin.
 - SKILL.md frontmatter holds only `name`, `description`, `license`, `compatibility` and `metadata`.
 - Keep SKILL.md and `references/` harness-neutral. Do not name one agent's tools there; put per-agent detail in `references/harnesses.md`.

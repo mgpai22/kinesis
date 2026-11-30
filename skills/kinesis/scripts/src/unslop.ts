@@ -27,6 +27,8 @@ const HINT: Record<number, string> = {
 const words = (rule: number, level: SlopLevel, forms: Record<string, string>, opener = false): Pattern[] => Object.entries(forms)
   .map(([word, form]) => ({ rule, level, word, re: new RegExp(`${opener ? '(?<=^\\s*|[.!?]\\s+)' : '\\b'}(?:${form.replaceAll(' ', '\\s+')})\\b`, 'gi') }));
 const OBJECT = '(?:the|a|an|our|your|their|its|this|that|these|those|it|them)';
+// ponytail: "gives you leverage" also reads as the verb; the storyboard's unslop.allow lets such a noun through.
+const SUBJECT = '\\b(?:we|they|you|i|it|he|she|can|could|will|would|should|to|and)\\s+';
 
 const PATTERNS: Pattern[] = [
   ...words(7, 'error', { additionally: 'additionally', crucial: 'crucial(?:ly)?', delve: 'delv(?:e|es|ed|ing)', enhance: 'enhanc(?:e|es|ed|ing)',
@@ -42,9 +44,9 @@ const PATTERNS: Pattern[] = [
     'feel free to': 'feel free to', 'happy to help': 'happy to help' }),
   ...words(22, 'error', { 'great question': "(?:(?:what|that['\u2019]s|that is) an? )?(?:great|good|excellent) question", 'absolutely right': "you(?:['\u2019]re| are) absolutely right" }, true),
   ...words(23, 'error', { 'in order to': 'in order to', 'important to note': "it(?:['\u2019]s| is) important to note", 'worth noting': "it(?:['\u2019]s| is) worth noting" }),
-  // "leverage" is a verb when it takes an object or follows "to"; the noun (a lever's leverage) only warns.
-  ...words(31, 'error', { utilize: 'utili[sz](?:e|es|ed|ing|ation)', leverage: `leverag(?:ing|ed)|to leverage|leverages? ${OBJECT}` }),
-  ...words(31, 'warn', { leverage: `(?<!\\bto\\s+)leverages?(?!\\s+${OBJECT}\\b)` }),
+  // "leverage" is a verb after a subject or a modal, before an object, or as "leverages"; the noun (a lever's leverage) only warns.
+  ...words(31, 'error', { utilize: 'utili[sz](?:e|es|ed|ing|ation)', leverage: `leverag(?:ing|ed|es)|leverage ${OBJECT}|(?<=${SUBJECT})leverage` }),
+  ...words(31, 'warn', { leverage: `(?<!${SUBJECT})leverage(?!\\s+${OBJECT}\\b)` }),
   ...words(26, 'warn', { substrate: 'substrates?', wedge: 'wedges?', vector: 'vectors?', nexus: 'nexus(?:es)?', primitive: 'primitives?',
     harness: 'harness(?:es)?', surface: 'surfaces?', scaffolding: 'scaffolding', paradigm: 'paradigms?', ratchet: 'ratchets?',
     'north star': 'north stars?', flywheel: 'flywheels?' }),
@@ -133,8 +135,10 @@ if (import.meta.main) {
   deepStrictEqual(rules('{cue} You are absolutely right.', [], true), ['error 22 You are absolutely right']);
   deepStrictEqual(rules("In order {cue} to see it, it's worth noting the cache.", [], true), ['error 23 In order to', "error 23 it's worth noting"]);
   deepStrictEqual(rules('We utilize it, leverage the cache, want to leverage it, and are leveraging it.'),
-    ['error 31 utilize', 'error 31 leverage the', 'error 31 to leverage', 'error 31 leveraging']);
-  deepStrictEqual(rules('Mechanical leverage increases the output force.'), ['warn 31 leverage']);
+    ['error 31 utilize', 'error 31 leverage the', 'error 31 leverage it', 'error 31 leveraging']);
+  deepStrictEqual(rules('We leverage cached results. They can leverage caches, and leverage more. The system leverages caching.'),
+    ['error 31 leverage', 'error 31 leverage', 'error 31 leverage', 'error 31 leverages']);
+  deepStrictEqual(rules('Mechanical leverage increases the output force. The leverage of a lever is large.'), ['warn 31 leverage', 'warn 31 leverage']);
   deepStrictEqual(rules('The landscape and its landscapes.', ['Landscape']), []);
   deepStrictEqual(rules('A vector on the surface.'), ['warn 26 vector', 'warn 26 surface']);
   deepStrictEqual(rules('It may rain. It might, perhaps, snow.'), ['warn 24 It might, perhaps, snow.']);

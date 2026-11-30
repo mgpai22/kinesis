@@ -26,8 +26,6 @@ const HINT: Record<number, string> = {
 // An `opener` form matches only at the start of the text or of a sentence.
 const words = (rule: number, level: SlopLevel, forms: Record<string, string>, opener = false): Pattern[] => Object.entries(forms)
   .map(([word, form]) => ({ rule, level, word, re: new RegExp(`${opener ? '(?<=^\\s*|[.!?]\\s+)' : '\\b'}(?:${form.replaceAll(' ', '\\s+')})\\b`, 'gi') }));
-// A subject pronoun, modal or "to" just before "leverage" makes it a verb; "and" and "you" do not ("torque and leverage", "gives you leverage").
-const VERB_BEFORE = '\\b(?:we|they|i|he|she|can|could|will|would|should|must|may|might|to)\\s+';
 
 const PATTERNS: Pattern[] = [
   ...words(7, 'error', { additionally: 'additionally', crucial: 'crucial(?:ly)?', delve: 'delv(?:e|es|ed|ing)', enhance: 'enhanc(?:e|es|ed|ing)',
@@ -43,9 +41,9 @@ const PATTERNS: Pattern[] = [
     'feel free to': 'feel free to', 'happy to help': 'happy to help' }),
   ...words(22, 'error', { 'great question': "(?:(?:what|that['\u2019]s|that is) an? )?(?:great|good|excellent) question", 'absolutely right': "you(?:['\u2019]re| are) absolutely right" }, true),
   ...words(23, 'error', { 'in order to': 'in order to', 'important to note': "it(?:['\u2019]s| is) important to note", 'worth noting': "it(?:['\u2019]s| is) worth noting" }),
-  // Only unambiguous verb forms of "leverage" are errors; the noun, "leveraged" and other uses only warn.
-  ...words(31, 'error', { utilize: 'utili[sz](?:e|es|ed|ing|ation)', leverage: `leverag(?:es|ing)|(?<=${VERB_BEFORE})leverage` }),
-  ...words(31, 'warn', { leverage: `(?<!${VERB_BEFORE})leveraged?` }),
+  // "leverage" only warns: no pattern tells the verb from the noun ("How might leverage change?"), so the fresh-context pass catches the verb.
+  ...words(31, 'error', { utilize: 'utili[sz](?:e|es|ed|ing|ation)' }),
+  ...words(31, 'warn', { leverage: 'leverag(?:e|es|ed|ing)' }),
   ...words(26, 'warn', { substrate: 'substrates?', wedge: 'wedges?', vector: 'vectors?', nexus: 'nexus(?:es)?', primitive: 'primitives?',
     harness: 'harness(?:es)?', surface: 'surfaces?', scaffolding: 'scaffolding', paradigm: 'paradigms?', ratchet: 'ratchets?',
     'north star': 'north stars?', flywheel: 'flywheels?' }),
@@ -133,12 +131,9 @@ if (import.meta.main) {
   deepStrictEqual(rules('Yes. That is a great question, and a good question in the middle is fine.'), ['error 22 That is a great question']);
   deepStrictEqual(rules('{cue} You are absolutely right.', [], true), ['error 22 You are absolutely right']);
   deepStrictEqual(rules("In order {cue} to see it, it's worth noting the cache.", [], true), ['error 23 In order to', "error 23 it's worth noting"]);
-  deepStrictEqual(rules('We utilize it, leverage the cache, want to leverage it, and are leveraging it.'),
-    ['error 31 utilize', 'error 31 leverage', 'error 31 leveraging', 'warn 31 leverage']);
-  deepStrictEqual(rules('We leverage cached results. Teams leveraging caches. They can leverage it. The system leverages caching.'),
-    ['error 31 leverage', 'error 31 leveraging', 'error 31 leverage', 'error 31 leverages']);
-  deepStrictEqual(rules('Compare torque and leverage. This gives you leverage. It leveraged a lever. Mechanical leverage helps. The leverage of a lever is large.'),
-    ['leverage', 'leverage', 'leveraged', 'leverage', 'leverage'].map(m => `warn 31 ${m}`));
+  deepStrictEqual(rules('We utilize it, utilised them, and track utilization.'), ['error 31 utilize', 'error 31 utilised', 'error 31 utilization']);
+  deepStrictEqual(rules('We leverage caches. Teams leveraging caches. To leverage it, it leverages them. How might leverage change? Torque and leverage. It leveraged a lever.'),
+    ['leverage', 'leveraging', 'leverage', 'leverages', 'leverage', 'leverage', 'leveraged'].map(m => `warn 31 ${m}`));
   deepStrictEqual(rules('The landscape and its landscapes.', ['Landscape']), []);
   deepStrictEqual(rules('A vector on the surface.'), ['warn 26 vector', 'warn 26 surface']);
   deepStrictEqual(rules('It may rain. It might, perhaps, snow.'), ['warn 24 It might, perhaps, snow.']);

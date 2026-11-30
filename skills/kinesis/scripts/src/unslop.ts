@@ -1,7 +1,7 @@
 // The patterns of references/unslop.md that a script can find. Errors stop tts, final and lesson; warnings only print,
 // since words like "vector" or "surface" are real terms in many technical videos. Rule numbers match unslop.md.
 import { deepStrictEqual, equal } from 'node:assert/strict';
-import type { Storyboard } from './types.ts';
+import type { QuizCard, QuizOption, Storyboard } from './types.ts';
 
 export type SlopLevel = 'error' | 'warn';
 export interface SlopFinding { rule: number; match: string; level: SlopLevel }
@@ -71,29 +71,36 @@ export function slopFindings(text: string, opts: { allow?: readonly string[]; na
 }
 
 // Every string a viewer hears or reads: where it sits, the text, and whether it is narration. New viewer-text fields go here.
-function viewerTexts(sb: Storyboard): [string, unknown, boolean?][] {
+// A list field of the wrong shape goes to `problems`, so a storyboard this check reads before loadSB validates it cannot crash it.
+function viewerTexts(sb: Storyboard, problems: string[]): [string, unknown, boolean?][] {
+  const list = (where: string, v: unknown): unknown[] => {
+    if (v === undefined || Array.isArray(v)) return v ?? [];
+    problems.push(`${where} must be a list`);
+    return [];
+  };
   return [['title', sb.title], ...sb.chapters.flatMap(c => [
     [`${c.id} title`, c.title],
     [`${c.id} narration`, Array.isArray(c.narration) ? c.narration.join(' ') : c.narration, true],
     [`${c.id} takeaway`, c.takeaway],
-    ...(c.quiz ?? []).flatMap((q, i) => [
-      [`${c.id} quiz[${i}] prompt`, q.prompt],
-      [`${c.id} quiz[${i}] answer`, q.answer],
-      ...(q.points ?? []).map((p, k) => [`${c.id} quiz[${i}] points[${k}]`, p]),
-      ...(q.options ?? []).flatMap((o, k) => [[`${c.id} quiz[${i}] options[${k}] text`, o.text], [`${c.id} quiz[${i}] options[${k}] why`, o.why]]),
-    ]),
+    // Only the fields the lesson page shows for the card's kind: spot shows its options, the other kinds their answer and points.
+    ...list(`${c.id} quiz`, c.quiz).flatMap((card, i): [string, unknown][] => {
+      const at = `${c.id} quiz[${i}]`, q = (card ?? {}) as Partial<QuizCard>;
+      if (q.kind === 'spot') return [[`${at} prompt`, q.prompt], ...list(`${at} options`, q.options).flatMap((o, k): [string, unknown][] =>
+        [[`${at} options[${k}] text`, (o as QuizOption | null)?.text], [`${at} options[${k}] why`, (o as QuizOption | null)?.why]])];
+      return [[`${at} prompt`, q.prompt], [`${at} answer`, q.answer], ...list(`${at} points`, q.points).map((p, k): [string, unknown] => [`${at} points[${k}]`, p])];
+    }),
   ] as [string, unknown, boolean?][])];
 }
 
 // Errors as lines for the caller to refuse on; warnings go to `warn` and never block.
 export function checkViewerText(sb: Storyboard, warn: (line: string) => void = console.warn): string[] {
-  const errors = new Set<string>(), warnings = new Set<string>();
-  for (const [where, text, narration] of viewerTexts(sb)) {
+  const errors = new Set<string>(), warnings = new Set<string>(), problems: string[] = [];
+  for (const [where, text, narration] of viewerTexts(sb, problems)) {
     if (typeof text !== 'string') continue;
     for (const f of slopFindings(text, { allow: sb.unslop?.allow, narration })) (f.level === 'error' ? errors : warnings).add(`${where}: rule ${f.rule} "${f.match}": ${HINT[f.rule]}`);
   }
   warnings.forEach(w => warn(w));
-  return [...errors];
+  return [...problems, ...errors];
 }
 
 if (import.meta.main) {
@@ -125,5 +132,14 @@ if (import.meta.main) {
     'c1 narration: rule 23 "in order to": cut the filler: "in order to" becomes "to"', 'c1 quiz[0] prompt: rule 7 "delve": use a plain word',
     'c1 quiz[0] options[1] why: rule 7 "crucial": use a plain word']);
   equal(warned.join(), 'c1 narration: rule 26 "vector": use the concrete word, unless this is the literal term');
+  // The page shows no answer or points on a spot card and no options on the other kinds, so those are not checked.
+  const kinds = { title: 'T', chapters: [{ id: 'c1', title: 'T', narration: 'One.', quiz: [
+    { kind: 'spot', prompt: 'Which?', answer: 'Great question, we delve.', points: ['crucial'], options: [{ text: 'A', correct: true }, null] },
+    { kind: 'explain', prompt: 'Why?', points: ['It reads once.'], options: {} },
+    { kind: 'predict', prompt: 'What next?', answer: 'It is pivotal.', pause: 'x' }] }] } as unknown as Storyboard;
+  deepStrictEqual(checkViewerText(kinds), ['c1 quiz[2] answer: rule 7 "pivotal": use a plain word']);
+  const bad = { title: 'T', chapters: [{ id: 'c1', title: 'T', narration: 'One.', quiz: [{ kind: 'apply', prompt: 'P', points: 'delve' }, { kind: 'spot', prompt: 'P', options: {} }] },
+    { id: 'c2', title: 'T', narration: 'Two.', quiz: {} }] } as unknown as Storyboard;
+  deepStrictEqual(checkViewerText(bad), ['c1 quiz[0] points must be a list', 'c1 quiz[1] options must be a list', 'c2 quiz must be a list']);
   console.log('unslop.ts ok');
 }

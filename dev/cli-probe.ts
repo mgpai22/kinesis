@@ -325,6 +325,13 @@ for (const enabled of [false, true]) {
   fails(cli('brief', project('unslop-bad', [{ id: 'c1', narration: 'One two.' }], { unslop: { allow: ['\u2014'] } }).work), 'unslop.allow must be a list of words', 'bad allow');
   const quiz = [{ kind: 'apply', prompt: 'Why delve into this?', points: ['It reads once'] }];
   fails(cli('lesson', project('unslop-quiz', [{ id: 'c1', narration: 'One two.', quiz }]).work), 'c1 quiz.0. prompt: rule 7 "delve"', 'lesson with "delve"');
+  // Fields the page does not show for a card's kind are not checked: tts passes a spot card's unused answer and an
+  // explain card's stray options object instead of refusing or crashing.
+  const unshown = [{ kind: 'spot', prompt: 'Which?', answer: 'Great question, we delve.', options: [{ text: 'A', correct: true }, { text: 'B', why: 'No.' }] },
+    { kind: 'explain', prompt: 'Why?', points: ['It reads once'], options: {} }];
+  const kinds = project('unslop-kinds', [{ id: 'c1', narration: 'One two.', quiz: unshown }]);
+  take(kinds.work, kinds.sb, 'c1', 'One two.', []);
+  ok(tts(kinds.work), 'tts with fields the page does not show');
 }
 fs.rmSync(root, { recursive: true, force: true });
 console.log('cli-probe ok');

@@ -32,7 +32,6 @@ const PATTERNS: Pattern[] = [
     foster: 'foster(?:s|ed|ing)?', landscape: 'landscapes?', pivotal: 'pivotal(?:ly)?', showcase: 'showcas(?:e|es|ed|ing)',
     testament: 'testaments?', underscore: 'underscor(?:e|es|ed|ing)', vibrant: 'vibrant(?:ly)?' }),
   ...words(8, 'error', { 'serves as': 'serv(?:e|es|ed|ing) as', 'stands as': 'stand(?:s|ing)? as', boasts: 'boast(?:s|ed|ing)?' }),
-  ...words(9, 'error', { 'not just': 'not (?:just|only)\\b[^.!?;:]*?\\bbut' }),
   { rule: 13, level: 'error', re: /[\u2014\u2013]|(?<=\s)--?(?=\s)/g },
   { rule: 18, level: 'error', re: /\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F/gu },
   { rule: 19, level: 'error', re: /[\u201C\u201D\u2018\u2019]/g },
@@ -48,7 +47,10 @@ const PATTERNS: Pattern[] = [
     'north star': 'north stars?', flywheel: 'flywheels?' }),
 ];
 const HEDGE = /\b(?:may|might|could|perhaps|possibly)\b/gi;
-const MARKUP = /\{[^}]*\}|\[[^\]]*\]/g;
+// Rule 9 runs once per clause: a regex spanning "not just ... but" would rescan the rest of the clause for each "not just".
+const NOT_JUST = /\bnot\s+(?:just|only)\b/i, BUT = /\bbut\b/i;
+// A brace or bracket class stops at the next opener too, so an unclosed one never rescans the rest of the text.
+const MARKUP = /\{[^{}]*\}|\[[^[\]]*\]/g;
 // In written fields, " - " between a one-letter or numeric operand (or brackets) on each side is subtraction: "x - y", "n - 1", "f(x) - (y)".
 const MINUS_LEFT = /(?:(?<![\p{L}\p{N}])\p{L}|\p{N}|[)\]])\s$/u, MINUS_RIGHT = /^\s(?:\p{L}(?![\p{L}\p{N}])|\p{N}|[(\[])/u;
 
@@ -63,6 +65,10 @@ export function slopFindings(text: string, opts: { allow?: readonly string[]; na
       if (rule === 13 && match === '-' && !opts.narration && MINUS_LEFT.test(plain.slice(Math.max(0, at - 3), at)) && MINUS_RIGHT.test(plain.slice(at + 1, at + 4))) continue;
       if (!allowed.has(match.toLowerCase()) && !(word && allowed.has(word))) found.push({ rule, match, level });
     }
+  }
+  for (const clause of plain.split(/[.!?;:]/)) {
+    const start = NOT_JUST.exec(clause), but = start && BUT.exec(clause.slice(start.index + start[0].length));
+    if (start && but) found.push({ rule: 9, match: clause.slice(start.index, start.index + start[0].length + but.index + 3).replace(/\s+/g, ' '), level: 'error' });
   }
   for (const sentence of plain.split(/(?<=[.!?])\s+/)) {
     if ((sentence.match(HEDGE)?.length ?? 0) > 1) found.push({ rule: 24, match: sentence.trim().replace(/\s+/g, ' '), level: 'warn' });
@@ -141,5 +147,15 @@ if (import.meta.main) {
   const bad = { title: 'T', chapters: [{ id: 'c1', title: 'T', narration: 'One.', quiz: [{ kind: 'apply', prompt: 'P', points: 'delve' }, { kind: 'spot', prompt: 'P', options: {} }] },
     { id: 'c2', title: 'T', narration: 'Two.', quiz: {} }] } as unknown as Storyboard;
   deepStrictEqual(checkViewerText(bad), ['c1 quiz[0] points must be a list', 'c1 quiz[1] options must be a list', 'c2 quiz must be a list']);
+  // Inputs that made the old patterns rescan the rest of the text: many "not only" with no "but", unclosed markup, long prose.
+  for (const [name, unit] of [['not only', 'not only '], ['open brace', '{ ['], ['prose', 'The cache may grow - and a vector stands as one. ']] as const) {
+    const text = unit.repeat(Math.ceil(100_000 / unit.length)).slice(0, 100_000);
+    for (const narration of [false, true]) {
+      const t0 = performance.now();
+      slopFindings(text, { narration });
+      const ms = performance.now() - t0;
+      if (ms >= 50) throw new Error(`slopFindings took ${ms.toFixed(1)} ms on 100 KB of "${name}" (narration ${narration}); the limit is 50 ms`);
+    }
+  }
   console.log('unslop.ts ok');
 }

@@ -34,7 +34,7 @@ for (const name of fs.readdirSync(skills)) {
 versions['.claude-plugin/plugin.json version'] = JSON.parse(read('.claude-plugin/plugin.json')).version;
 versions['.antigravity-plugin/plugin.json version'] = JSON.parse(read('.antigravity-plugin/plugin.json')).version;
 versions['skills/kinesis/scripts/package.json version'] = JSON.parse(read('skills/kinesis/scripts/package.json')).version;
-versions['CHANGELOG.md first ## heading'] = read('CHANGELOG.md').match(/^## \[?v?(\d+\.\d+\.\d+[^\]\s]*)/m)?.[1];
+versions['CHANGELOG.md first version heading'] = read('CHANGELOG.md').match(/^## \[?v?(\d+\.\d+\.\d+[^\]\s]*)/m)?.[1];
 if (new Set(Object.values(versions)).size !== 1 || Object.values(versions).some(v => typeof v !== 'string')) {
   fail(`versions differ:\n${Object.entries(versions).map(([k, v]) => `  ${k}: ${v}`).join('\n')}`);
 }

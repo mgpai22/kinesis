@@ -1184,7 +1184,8 @@ const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>; native Windo
 Storyboard music: { enabled, volume, seed, mood, file }. Moods: calm, curious, tense, resolve; a chapter
 "mood" overrides music.mood. seed defaults to a hash of the slug. file plays your own track instead.
 lesson is opt-in: it needs a chapter "quiz" (predict, explain, apply, spot cards; see SKILL.md) and a kept work
-directory with a render. It writes "<Title> - quiz.html" beside the video; no other command reads "quiz".
+directory with a render. It writes "<Title> - quiz.html" beside the video. tts, final and lesson check the quiz text
+against references/unslop.md; only lesson builds a page from it.
 Every command accepts --out DIR and a work directory instead of a slug.
 Output root: --out, then KINESIS_OUT, then ~/Videos/kinesis.
 KINESIS_JOBS sets worker count. Default style: 3blue. --plain selects plain.

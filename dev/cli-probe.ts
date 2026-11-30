@@ -336,6 +336,7 @@ for (const enabled of [false, true]) {
   const titled = project('unslop-final', [{ id: 'c1', narration: 'One two.' }], { title: 'A vibrant title' });
   fails(run(['final', titled.work], { env }), 'title: rule 7 "vibrant"', 'final with "vibrant" in the title');
   assert.ok(!fs.existsSync(path.join(titled.work, 'final')), 'final rendered before the viewer text check');
+  assert.match(cli('help').stdout, /tts, final and lesson check the quiz text\s+against references\/unslop\.md/, 'help names the quiz text check');
 }
 fs.rmSync(root, { recursive: true, force: true });
 console.log('cli-probe ok');

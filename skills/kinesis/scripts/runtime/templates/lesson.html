@@ -219,7 +219,7 @@ function schedule(c, q, g) {
     s.reps++; s.due = Date.now() + s.ivl * DAY;
   }
   s.turn++;
-  r.grades.push(g); r.at = new Date().toISOString();
+  r.grades.push(g); r.at = new Date().toISOString(); delete r.pending;
   save();
 }
 
@@ -284,7 +284,8 @@ function renderCard() {
     const answer = h('textarea', { 'aria-label': 'Your answer', placeholder: q.kind === 'predict' ? 'What happens next? Commit to a guess before you look.' : 'Reason it out in your own words before you look.' });
     const reveal = h('button', { class: 'primary', on: { click: () => {
       const r = rec(c, q), points = q.points || [];
-      r.answer = answer.value.trim(); r.missed = points.slice();
+      // A reveal starts a new attempt: the export shows no grade for it until the learner grades it; earlier grades stay as history.
+      r.answer = answer.value.trim(); r.missed = points.slice(); r.pending = true;
       answer.readOnly = true;
       const buttons = Object.entries(GRADES).map(([g, text]) => h('button', { class: 'grade', 'data-g': g, on: { click: () => { schedule(c, q, g); next(); } } }, text));
       const suggest = () => {
@@ -328,12 +329,14 @@ function feedback() {
       const r = S.cards[c.id + '/' + q.id];
       if (!r || !(r.grades.length || r.ask || r.missed)) continue;
       const say = g => q.kind === 'spot' ? (g === 'good' ? 'correct' : 'wrong') : word[g];
-      const last = r.grades.at(-1), cues = [q.pause && 'pause {' + q.pause + '}', q.replay.cue && 'replay {' + q.replay.cue + '}'].filter(Boolean).join(', ');
+      const last = r.pending ? undefined : r.grades.at(-1), cues = [q.pause && 'pause {' + q.pause + '}', q.replay.cue && 'replay {' + q.replay.cue + '}'].filter(Boolean).join(', ');
+      const history = r.grades.length > (last ? 1 : 0) ? ' (history: ' + r.grades.map(say).join(', ') + ')' : '';
       if (last === 'again' || last === 'hard' || r.ask) weak.push(c.id + '/' + q.id);
       part += '\n### card ' + q.id + ' (' + q.kind + ')\n- prompt: ' + q.prompt + '\n- video: ' + span(q.replay) + (cues ? ' · cues: ' + cues : '') + '\n';
-      if (r.grades.length) part += '- ' + (q.kind === 'spot' ? 'result: ' : 'self-grade: ') + say(last) + (r.grades.length > 1 ? ' (history: ' + r.grades.map(say).join(', ') + ')' : '') + '\n';
+      if (last) part += '- ' + (q.kind === 'spot' ? 'result: ' : 'self-grade: ') + say(last) + history + '\n';
+      else if (r.pending) part += '- not graded yet' + history + '\n';
       if (q.kind === 'spot' && r.picked) part += '- picked: ' + r.picked + (r.pickedWhy ? ' (wrong)\n- misconception: ' + r.pickedWhy + (r.pickedCue ? ' · replay {' + r.pickedCue + '}' : '') : ' (correct)') + '\n';
-      if (q.kind !== 'spot' && r.missed) part += (r.grades.length ? '' : '- not graded yet\n') + '- learner answer: ' + (r.answer || '(left blank)') + '\n' + r.missed.map(p => '- missed point: ' + p + '\n').join('');
+      if (q.kind !== 'spot' && r.missed) part += '- learner answer: ' + (r.answer || '(left blank)') + '\n' + r.missed.map(p => '- missed point: ' + p + '\n').join('');
       if (r.ask) part += '- QUESTION: ' + r.ask + '\n';
     }
     if (part) out += '\n## chapter ' + c.id + ' · ' + c.title + ' (' + span(c) + ')\n' + part;

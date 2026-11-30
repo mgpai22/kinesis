@@ -6,8 +6,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type * as Playwright from 'playwright';
+import { launchChromium } from '../skills/kinesis/scripts/src/browser.ts';
 import { fishTextHash, takeHash } from '../skills/kinesis/scripts/src/tts.ts';
 import { spokenWords } from '../skills/kinesis/scripts/src/words.ts';
 import type { Storyboard } from '../skills/kinesis/scripts/src/types.ts';
@@ -297,6 +301,24 @@ for (const enabled of [false, true]) {
   assert.deepEqual(c1.cards[2].options[1].replay, { cue: 'sub', a: 0.7, b: 2.8 });
   assert.deepEqual([c2.a, c2.cards], [2.8, []]);
   assert.ok(!/https?:\/\//.test(html.replace(/data:image[^"]*/g, '')), 'the page loads nothing from the network');
+  // A grade belongs to one reveal: revealing the card again exports the new answer as not graded yet, with earlier grades as history.
+  const { chromium } = createRequire(path.join(scripts, 'package.json'))('playwright') as typeof Playwright;
+  const browser = await launchChromium(chromium);
+  try {
+    const tab = await browser.newPage();
+    await tab.goto(pathToFileURL(page).href);
+    const reveal = async (answer: string) => { await tab.fill('textarea[aria-label="Your answer"]', answer); await tab.click('button.primary'); };
+    const exported = async () => { await tab.click('#copy'); return (await tab.inputValue('#fbtext')).split('### card ').find(s => s.startsWith('predict-1'))!; };
+    await reveal('First guess'); await tab.click('.grade[data-g=good]');
+    await tab.click('#rows button'); await reveal('Apply answer'); await tab.click('.grade[data-g=good]');
+    await tab.click('#rows button'); await tab.click('.opt >> nth=0');
+    await tab.click('#rows button'); await reveal('Second guess');
+    const again = await exported();
+    assert.match(again, /- not graded yet \(history: got it\)\n- learner answer: Second guess\n/, again);
+    assert.doesNotMatch(again, /self-grade/, again);
+    await tab.click('.grade[data-g=again]');
+    assert.match(await exported(), /- self-grade: missed \(history: got it, missed\)\n- learner answer: Second guess\n/);
+  } finally { await browser.close(); }
   const f = path.join(work, 'storyboard.json'), moved = JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard;
   moved.chapters[1]!.hold = 2;
   fs.writeFileSync(f, JSON.stringify(moved));

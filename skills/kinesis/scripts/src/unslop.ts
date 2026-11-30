@@ -11,7 +11,7 @@ const HINT: Record<number, string> = {
   7: 'use a plain word',
   8: 'say "is" or "has"',
   9: 'state the point',
-  13: 'use a period or a comma',
+  13: 'use a period or a comma; in narration, say "x minus y" for subtraction',
   18: 'delete the emoji',
   19: 'use straight quotes',
   20: 'delete the chatbot phrase',
@@ -19,12 +19,13 @@ const HINT: Record<number, string> = {
   23: 'cut the filler: "in order to" becomes "to"',
   24: 'keep one hedge at most',
   26: 'use the concrete word, unless this is the literal term',
-  31: 'say "use"',
+  31: 'say "use"; the noun, as in the leverage of a lever, is fine',
 };
 
 // Whole words or phrases, case-insensitive; a space matches any run of whitespace, so markup removed between words does not hide them.
 const words = (rule: number, level: SlopLevel, forms: Record<string, string>): Pattern[] => Object.entries(forms)
   .map(([word, form]) => ({ rule, level, word, re: new RegExp(`\\b(?:${form.replaceAll(' ', '\\s+')})\\b`, 'gi') }));
+const OBJECT = '(?:the|a|an|our|your|their|its|this|that|these|those|it|them)';
 
 const PATTERNS: Pattern[] = [
   ...words(7, 'error', { additionally: 'additionally', crucial: 'crucial(?:ly)?', delve: 'delv(?:e|es|ed|ing)', enhance: 'enhanc(?:e|es|ed|ing)',
@@ -39,15 +40,17 @@ const PATTERNS: Pattern[] = [
     'feel free to': 'feel free to', 'happy to help': 'happy to help' }),
   ...words(22, 'error', { 'great question': '(?:great|good|excellent) question', 'absolutely right': "you(?:['\u2019]re| are) absolutely right" }),
   ...words(23, 'error', { 'in order to': 'in order to', 'important to note': "it(?:['\u2019]s| is) important to note", 'worth noting': "it(?:['\u2019]s| is) worth noting" }),
-  // "leverage" after a determiner or preposition is the noun (a lever's leverage); elsewhere it is the verb.
-  ...words(31, 'error', { utilize: 'utili[sz](?:e|es|ed|ing|ation)',
-    leverage: 'leverag(?:es|ed|ing)|(?<!\\b(?:the|a|an|of|more|less|some|no|any|its|their|our|your|his|her|this|that|with|for|enough|much)\\s+)leverage' }),
+  // "leverage" is a verb when it takes an object or follows "to"; the noun (a lever's leverage) only warns.
+  ...words(31, 'error', { utilize: 'utili[sz](?:e|es|ed|ing|ation)', leverage: `leverag(?:ing|ed)|to leverage|leverages? ${OBJECT}` }),
+  ...words(31, 'warn', { leverage: `(?<!\\bto\\s+)leverages?(?!\\s+${OBJECT}\\b)` }),
   ...words(26, 'warn', { substrate: 'substrates?', wedge: 'wedges?', vector: 'vectors?', nexus: 'nexus(?:es)?', primitive: 'primitives?',
     harness: 'harness(?:es)?', surface: 'surfaces?', scaffolding: 'scaffolding', paradigm: 'paradigms?', ratchet: 'ratchets?',
     'north star': 'north stars?', flywheel: 'flywheels?' }),
 ];
 const HEDGE = /\b(?:may|might|could|perhaps|possibly)\b/gi;
 const MARKUP = /\{[^}]*\}|\[[^\]]*\]/g;
+// In written fields, " - " between a one-letter or numeric operand (or brackets) on each side is subtraction: "x - y", "n - 1", "f(x) - (y)".
+const MINUS_LEFT = /(?:(?<![\p{L}\p{N}])\p{L}|\p{N}|[)\]])\s$/u, MINUS_RIGHT = /^\s(?:\p{L}(?![\p{L}\p{N}])|\p{N}|[(\[])/u;
 
 // `allow` holds words the storyboard declares as real terms of its subject; a finding is dropped when its listed
 // word or its exact match is allowed. Only narration has {cue}, {pause} and [tag] markup; other fields show brackets as written.
@@ -56,7 +59,8 @@ export function slopFindings(text: string, opts: { allow?: readonly string[]; na
   const found: SlopFinding[] = [];
   for (const { rule, level, re, word } of PATTERNS) {
     for (const m of plain.matchAll(re)) {
-      const match = m[0].replace(/\s+/g, ' ');
+      const match = m[0].replace(/\s+/g, ' '), at = m.index;
+      if (rule === 13 && match === '-' && !opts.narration && MINUS_LEFT.test(plain.slice(Math.max(0, at - 3), at)) && MINUS_RIGHT.test(plain.slice(at + 1, at + 4))) continue;
       if (!allowed.has(match.toLowerCase()) && !(word && allowed.has(word))) found.push({ rule, match, level });
     }
   }
@@ -101,12 +105,16 @@ if (import.meta.main) {
   deepStrictEqual(rules('It serves as a key and boasts speed.'), ['error 8 serves as', 'error 8 boasts']);
   deepStrictEqual(rules('Not just fast, but cheap.'), ['error 9 Not just fast, but']);
   deepStrictEqual(rules('Not just fast. But cheap.'), []);
-  deepStrictEqual(rules('A \u2013 B - C, an x-ray and a well-known one.'), ['error 13 \u2013', 'error 13 -']);
+  deepStrictEqual(rules('A \u2013 B, fast - slow, an x-ray and a well-known one.'), ['error 13 \u2013', 'error 13 -']);
+  deepStrictEqual(rules('What is x - y? Then n - 1, f(x) - (y) and 10 - 3.'), []);
+  deepStrictEqual(rules('Then x - y.', [], true), ['error 13 -']);
   deepStrictEqual(rules('Launch \u{1F680} \u00A9 2026 \u2764\uFE0F'), ['error 18 \u{1F680}', 'error 18 \u2764\uFE0F']);
   deepStrictEqual(rules('It\u2019s \u201Cfast\u201D.'), ['error 19 \u2019', 'error 19 \u201C', 'error 19 \u201D']);
   deepStrictEqual(rules('Great question! I hope this helps.'), ['error 20 I hope this helps', 'error 22 Great question']);
   deepStrictEqual(rules("In order {cue} to see it, it's worth noting the cache.", [], true), ['error 23 In order to', "error 23 it's worth noting"]);
-  deepStrictEqual(rules('We leverage and utilize the cache. The leverage of a long lever is large.'), ['error 31 utilize', 'error 31 leverage']);
+  deepStrictEqual(rules('We utilize it, leverage the cache, want to leverage it, and are leveraging it.'),
+    ['error 31 utilize', 'error 31 leverage the', 'error 31 to leverage', 'error 31 leveraging']);
+  deepStrictEqual(rules('Mechanical leverage increases the output force.'), ['warn 31 leverage']);
   deepStrictEqual(rules('The landscape and its landscapes.', ['Landscape']), []);
   deepStrictEqual(rules('A vector on the surface.'), ['warn 26 vector', 'warn 26 surface']);
   deepStrictEqual(rules('It may rain. It might, perhaps, snow.'), ['warn 24 It might, perhaps, snow.']);

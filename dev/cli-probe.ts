@@ -301,23 +301,39 @@ for (const enabled of [false, true]) {
   assert.deepEqual(c1.cards[2].options[1].replay, { cue: 'sub', a: 0.7, b: 2.8 });
   assert.deepEqual([c2.a, c2.cards], [2.8, []]);
   assert.ok(!/https?:\/\//.test(html.replace(/data:image[^"]*/g, '')), 'the page loads nothing from the network');
-  // A grade belongs to one reveal: revealing the card again exports the new answer as not graded yet, with earlier grades as history.
+  // A grade belongs to one reveal: revealing the card again exports the new answer as not graded yet, with earlier grades as history,
+  // and a miss in that history keeps the card in "Needs attention" until the retry is graded.
   const { chromium } = createRequire(path.join(scripts, 'package.json'))('playwright') as typeof Playwright;
   const browser = await launchChromium(chromium);
   try {
-    const tab = await browser.newPage();
-    await tab.goto(pathToFileURL(page).href);
+    const open = async (saved?: object) => {
+      const tab = await browser.newPage();
+      if (saved) await tab.addInitScript(([key, value]) => localStorage.setItem(key, value), [`kinesis:quiz:${data.slug}`, JSON.stringify(saved)]);
+      await tab.goto(pathToFileURL(page).href);
+      return tab;
+    };
+    const exported = async (tab: Playwright.Page, id: string) => {
+      await tab.click('#copy');
+      const text = await tab.inputValue('#fbtext');
+      return { weak: text.match(/^Needs attention: (.*)$/m)![1], card: text.split('### card ').find(s => s.startsWith(id))! };
+    };
+    const tab = await open();
     const reveal = async (answer: string) => { await tab.fill('textarea[aria-label="Your answer"]', answer); await tab.click('button.primary'); };
-    const exported = async () => { await tab.click('#copy'); return (await tab.inputValue('#fbtext')).split('### card ').find(s => s.startsWith('predict-1'))!; };
-    await reveal('First guess'); await tab.click('.grade[data-g=good]');
+    await reveal('First guess'); await tab.click('.grade[data-g=again]');
     await tab.click('#rows button'); await reveal('Apply answer'); await tab.click('.grade[data-g=good]');
     await tab.click('#rows button'); await tab.click('.opt >> nth=0');
     await tab.click('#rows button'); await reveal('Second guess');
-    const again = await exported();
-    assert.match(again, /- not graded yet \(history: got it\)\n- learner answer: Second guess\n/, again);
-    assert.doesNotMatch(again, /self-grade/, again);
-    await tab.click('.grade[data-g=again]');
-    assert.match(await exported(), /- self-grade: missed \(history: got it, missed\)\n- learner answer: Second guess\n/);
+    const retry = await exported(tab, 'predict-1');
+    assert.match(retry.card, /- not graded yet \(history: missed\)\n- learner answer: Second guess\n/, retry.card);
+    assert.doesNotMatch(retry.card, /self-grade/, retry.card);
+    assert.equal(retry.weak, 'c1/predict-1', 'a pending retry after a miss needs attention');
+    await tab.click('.grade[data-g=good]');
+    const graded = await exported(tab, 'predict-1');
+    assert.match(graded.card, /- self-grade: got it \(history: missed, got it\)\n- learner answer: Second guess\n/, graded.card);
+    assert.equal(graded.weak, 'none');
+    // The earlier page saved a reveal as missed points with no grade and no `pending` flag.
+    const old = await exported(await open({ ideas: {}, cards: { 'c1/apply-1': { grades: [], answer: 'Old answer', missed: ['Same fade'] } } }), 'apply-1');
+    assert.match(old.card, /- not graded yet\n- learner answer: Old answer\n- missed point: Same fade\n/, old.card);
   } finally { await browser.close(); }
   const f = path.join(work, 'storyboard.json'), moved = JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard;
   moved.chapters[1]!.hold = 2;

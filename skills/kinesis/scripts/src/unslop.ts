@@ -50,9 +50,9 @@ const HEDGE = /\b(?:may|might|could|perhaps|possibly)\b/gi;
 const MARKUP = /\{[^}]*\}|\[[^\]]*\]/g;
 
 // `allow` holds words the storyboard declares as real terms of its subject; a finding is dropped when its listed
-// word or its exact match is allowed.
-export function slopFindings(text: string, allow: readonly string[] = []): SlopFinding[] {
-  const plain = text.replace(MARKUP, ' '), allowed = new Set(allow.map(a => a.toLowerCase()));
+// word or its exact match is allowed. Only narration has {cue}, {pause} and [tag] markup; other fields show brackets as written.
+export function slopFindings(text: string, opts: { allow?: readonly string[]; narration?: boolean } = {}): SlopFinding[] {
+  const plain = opts.narration ? text.replace(MARKUP, ' ') : text, allowed = new Set((opts.allow ?? []).map(a => a.toLowerCase()));
   const found: SlopFinding[] = [];
   for (const { rule, level, re, word } of PATTERNS) {
     for (const m of plain.matchAll(re)) {
@@ -66,11 +66,11 @@ export function slopFindings(text: string, allow: readonly string[] = []): SlopF
   return found;
 }
 
-// Every string a viewer hears or reads, labelled by where it sits. New viewer-text fields go here.
-function viewerTexts(sb: Storyboard): [string, unknown][] {
+// Every string a viewer hears or reads: where it sits, the text, and whether it is narration. New viewer-text fields go here.
+function viewerTexts(sb: Storyboard): [string, unknown, boolean?][] {
   return [['title', sb.title], ...sb.chapters.flatMap(c => [
     [`${c.id} title`, c.title],
-    [`${c.id} narration`, Array.isArray(c.narration) ? c.narration.join(' ') : c.narration],
+    [`${c.id} narration`, Array.isArray(c.narration) ? c.narration.join(' ') : c.narration, true],
     [`${c.id} takeaway`, c.takeaway],
     ...(c.quiz ?? []).flatMap((q, i) => [
       [`${c.id} quiz[${i}] prompt`, q.prompt],
@@ -78,25 +78,26 @@ function viewerTexts(sb: Storyboard): [string, unknown][] {
       ...(q.points ?? []).map((p, k) => [`${c.id} quiz[${i}] points[${k}]`, p]),
       ...(q.options ?? []).flatMap((o, k) => [[`${c.id} quiz[${i}] options[${k}] text`, o.text], [`${c.id} quiz[${i}] options[${k}] why`, o.why]]),
     ]),
-  ] as [string, unknown][])];
+  ] as [string, unknown, boolean?][])];
 }
 
 // Errors as lines for the caller to refuse on; warnings go to `warn` and never block.
 export function checkViewerText(sb: Storyboard, warn: (line: string) => void = console.warn): string[] {
   const errors = new Set<string>(), warnings = new Set<string>();
-  for (const [where, text] of viewerTexts(sb)) {
+  for (const [where, text, narration] of viewerTexts(sb)) {
     if (typeof text !== 'string') continue;
-    for (const f of slopFindings(text, sb.unslop?.allow)) (f.level === 'error' ? errors : warnings).add(`${where}: rule ${f.rule} "${f.match}": ${HINT[f.rule]}`);
+    for (const f of slopFindings(text, { allow: sb.unslop?.allow, narration })) (f.level === 'error' ? errors : warnings).add(`${where}: rule ${f.rule} "${f.match}": ${HINT[f.rule]}`);
   }
   warnings.forEach(w => warn(w));
   return [...errors];
 }
 
 if (import.meta.main) {
-  const rules = (t: string, allow?: string[]) => slopFindings(t, allow).map(f => `${f.level} ${f.rule} ${f.match}`);
+  const rules = (t: string, allow?: string[], narration?: boolean) => slopFindings(t, { allow, narration }).map(f => `${f.level} ${f.rule} ${f.match}`);
   deepStrictEqual(rules('Let us delve in \u2014 now.'), ['error 7 delve', 'error 13 \u2014']);
   deepStrictEqual(rules('It delves, enhanced, fostering, showcases, underscored.').map(r => r.split(' ')[1]), ['7', '7', '7', '7', '7']);
-  deepStrictEqual(rules('The {enhance} [delve] cue names are markup.'), []);
+  deepStrictEqual(rules('The {enhance} [delve] cue names are markup.', [], true), []);
+  deepStrictEqual(rules('A quiz shows [we delve] and {delve} as written.'), ['error 7 delve', 'error 7 delve']);
   deepStrictEqual(rules('It serves as a key and boasts speed.'), ['error 8 serves as', 'error 8 boasts']);
   deepStrictEqual(rules('Not just fast, but cheap.'), ['error 9 Not just fast, but']);
   deepStrictEqual(rules('Not just fast. But cheap.'), []);
@@ -104,7 +105,7 @@ if (import.meta.main) {
   deepStrictEqual(rules('Launch \u{1F680} \u00A9 2026 \u2764\uFE0F'), ['error 18 \u{1F680}', 'error 18 \u2764\uFE0F']);
   deepStrictEqual(rules('It\u2019s \u201Cfast\u201D.'), ['error 19 \u2019', 'error 19 \u201C', 'error 19 \u201D']);
   deepStrictEqual(rules('Great question! I hope this helps.'), ['error 20 I hope this helps', 'error 22 Great question']);
-  deepStrictEqual(rules("In order {cue} to see it, it's worth noting the cache."), ['error 23 In order to', "error 23 it's worth noting"]);
+  deepStrictEqual(rules("In order {cue} to see it, it's worth noting the cache.", [], true), ['error 23 In order to', "error 23 it's worth noting"]);
   deepStrictEqual(rules('We leverage and utilize the cache. The leverage of a long lever is large.'), ['error 31 utilize', 'error 31 leverage']);
   deepStrictEqual(rules('The landscape and its landscapes.', ['Landscape']), []);
   deepStrictEqual(rules('A vector on the surface.'), ['warn 26 vector', 'warn 26 surface']);

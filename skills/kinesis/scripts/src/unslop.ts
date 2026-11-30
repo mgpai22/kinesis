@@ -23,21 +23,24 @@ const HINT: Record<number, string> = {
 };
 
 // Whole words or phrases, case-insensitive; a space matches any run of whitespace, so markup removed between words does not hide them.
-const words = (rule: number, level: SlopLevel, forms: Record<string, string>): Pattern[] => Object.entries(forms)
-  .map(([word, form]) => ({ rule, level, word, re: new RegExp(`\\b(?:${form.replaceAll(' ', '\\s+')})\\b`, 'gi') }));
+// An `opener` form matches only at the start of the text or of a sentence.
+const words = (rule: number, level: SlopLevel, forms: Record<string, string>, opener = false): Pattern[] => Object.entries(forms)
+  .map(([word, form]) => ({ rule, level, word, re: new RegExp(`${opener ? '(?<=^\\s*|[.!?]\\s+)' : '\\b'}(?:${form.replaceAll(' ', '\\s+')})\\b`, 'gi') }));
 const OBJECT = '(?:the|a|an|our|your|their|its|this|that|these|those|it|them)';
 
 const PATTERNS: Pattern[] = [
   ...words(7, 'error', { additionally: 'additionally', crucial: 'crucial(?:ly)?', delve: 'delv(?:e|es|ed|ing)', enhance: 'enhanc(?:e|es|ed|ing)',
     foster: 'foster(?:s|ed|ing)?', landscape: 'landscapes?', pivotal: 'pivotal(?:ly)?', showcase: 'showcas(?:e|es|ed|ing)',
     testament: 'testaments?', underscore: 'underscor(?:e|es|ed|ing)', vibrant: 'vibrant(?:ly)?' }),
-  ...words(8, 'error', { 'serves as': 'serv(?:e|es|ed|ing) as', 'stands as': 'stand(?:s|ing)? as', boasts: 'boast(?:s|ed|ing)?' }),
+  // Rule 8's "features" stays a manual check: it is the plain noun in ML and product videos ("input features").
+  ...words(8, 'error', { 'serves as': 'serv(?:e|es|ed|ing) as', 'stands as': 'st(?:and|ands|anding|ood) as', boasts: 'boast(?:s|ed|ing)?' }),
   { rule: 13, level: 'error', re: /[\u2014\u2013]|(?<=\s)--?(?=\s)/g },
-  { rule: 18, level: 'error', re: /\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F/gu },
+  // Whole emoji sequences (keycaps, skin tones, flags, joined families); a text-style selector (U+FE0E) asks for a plain symbol.
+  { rule: 18, level: 'error', re: /\p{RGI_Emoji}(?!\uFE0E)/gv },
   { rule: 19, level: 'error', re: /[\u201C\u201D\u2018\u2019]/g },
   ...words(20, 'error', { 'hope this helps': '(?:i )?hope (?:this|that) helps', 'let me know if': 'let me know if',
     'feel free to': 'feel free to', 'happy to help': 'happy to help' }),
-  ...words(22, 'error', { 'great question': '(?:great|good|excellent) question', 'absolutely right': "you(?:['\u2019]re| are) absolutely right" }),
+  ...words(22, 'error', { 'great question': "(?:(?:what|that['\u2019]s|that is) an? )?(?:great|good|excellent) question", 'absolutely right': "you(?:['\u2019]re| are) absolutely right" }, true),
   ...words(23, 'error', { 'in order to': 'in order to', 'important to note': "it(?:['\u2019]s| is) important to note", 'worth noting': "it(?:['\u2019]s| is) worth noting" }),
   // "leverage" is a verb when it takes an object or follows "to"; the noun (a lever's leverage) only warns.
   ...words(31, 'error', { utilize: 'utili[sz](?:e|es|ed|ing|ation)', leverage: `leverag(?:ing|ed)|to leverage|leverages? ${OBJECT}` }),
@@ -115,15 +118,19 @@ if (import.meta.main) {
   deepStrictEqual(rules('It delves, enhanced, fostering, showcases, underscored.').map(r => r.split(' ')[1]), ['7', '7', '7', '7', '7']);
   deepStrictEqual(rules('The {enhance} [delve] cue names are markup.', [], true), []);
   deepStrictEqual(rules('A quiz shows [we delve] and {delve} as written.'), ['error 7 delve', 'error 7 delve']);
-  deepStrictEqual(rules('It serves as a key and boasts speed.'), ['error 8 serves as', 'error 8 boasts']);
+  deepStrictEqual(rules('It serves as a key, stood as a sign and boasts speed. Input features are columns.'), ['error 8 serves as', 'error 8 stood as', 'error 8 boasts']);
   deepStrictEqual(rules('Not just fast, but cheap.'), ['error 9 Not just fast, but']);
   deepStrictEqual(rules('Not just fast. But cheap.'), []);
   deepStrictEqual(rules('A \u2013 B, fast - slow, an x-ray and a well-known one.'), ['error 13 \u2013', 'error 13 -']);
   deepStrictEqual(rules('What is x - y? Then n - 1, f(x) - (y) and 10 - 3.'), []);
   deepStrictEqual(rules('Then x - y.', [], true), ['error 13 -']);
   deepStrictEqual(rules('Launch \u{1F680} \u00A9 2026 \u2764\uFE0F'), ['error 18 \u{1F680}', 'error 18 \u2764\uFE0F']);
+  deepStrictEqual(rules('Step 1\uFE0F\u20E3, \u231A, text \u231A\uFE0E, \u{1F44D}\u{1F3FD}, \u{1F1FA}\u{1F1F8}, \u{1F468}\u200D\u{1F469}\u200D\u{1F467}.'),
+    ['1\uFE0F\u20E3', '\u231A', '\u{1F44D}\u{1F3FD}', '\u{1F1FA}\u{1F1F8}', '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}'].map(e => `error 18 ${e}`));
   deepStrictEqual(rules('It\u2019s \u201Cfast\u201D.'), ['error 19 \u2019', 'error 19 \u201C', 'error 19 \u201D']);
   deepStrictEqual(rules('Great question! I hope this helps.'), ['error 20 I hope this helps', 'error 22 Great question']);
+  deepStrictEqual(rules('Yes. That is a great question, and a good question in the middle is fine.'), ['error 22 That is a great question']);
+  deepStrictEqual(rules('{cue} You are absolutely right.', [], true), ['error 22 You are absolutely right']);
   deepStrictEqual(rules("In order {cue} to see it, it's worth noting the cache.", [], true), ['error 23 In order to', "error 23 it's worth noting"]);
   deepStrictEqual(rules('We utilize it, leverage the cache, want to leverage it, and are leveraging it.'),
     ['error 31 utilize', 'error 31 leverage the', 'error 31 to leverage', 'error 31 leveraging']);

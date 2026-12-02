@@ -21,7 +21,7 @@ It keeps the same example from the first lesson.
 
 ## The 13 rules
 
-1. **Spend at least 150 spoken words per new term.** A script of about 900 words has room for at most six terms.
+1. **Spend at least 150 spoken words per new term** for a newcomer. A script of about 900 words has room for at most six terms. The video's `depth.json` can lower this to as few as 40 words for a viewer who asked for real vocabulary; terms that viewer already knows do not count.
 2. **Name only what you use at least three more times.** Otherwise use plain words. Say “a very sensitive magnet sensor” rather than “magnetometer.”
 3. **Show the thing before you name it.** Let the viewer see the picture and understand its purpose first. Sanderson writes: “We call this additional number a bias.”
 4. Use one concrete example throughout the video. Return to it in every chapter. A cold disk with a floating magnet can carry the whole lesson.
@@ -31,7 +31,7 @@ It keeps the same example from the first lesson.
 8. Give large numbers a physical comparison. Compare a long tape with a fraction of Earth's circumference. Give abstract counts objects the viewer can picture.
 9. Build intuition before a formula. Say the relationship in words first. Use at most one formula for each idea.
 10. Say what is hard or what you omit. Do not pretend that a simplified picture explains every detail. Sanderson writes: “It's kind of reassuring that this looks complicated.”
-11. Use at most three proper nouns in the whole video. Avoid lists of companies, places, materials, and dates. Use one year per era.
+11. Use at most three proper nouns in the whole video, unless the user asked for named products or APIs and `depth.json` allows more (up to fifteen). Avoid lists of companies, places, materials, and dates. Use one year per era.
 12. Use callbacks and one final recap. Start each chapter with a reminder of the current question. End with the central idea, not another list.
 13. Leave time for thought. Give each idea about 150 words. If a chapter contains two new ideas, split it or remove one.
 
@@ -39,7 +39,8 @@ The short quotations above are Grant Sanderson's words, as quoted in Lukoszko's 
 
 ## Checklist before narration
 
-- [ ] The term audit passes: at least 150 words per new term and at most three proper nouns.
+- [ ] The term audit passes the budget in `depth.json`.
+- [ ] The video says at least one thing that is not in the subject's README, names one tradeoff, and rests each chapter on a claim checked at its source.
 - [ ] Chapter one introduces one concrete example, and every later chapter returns to it.
 - [ ] A picture introduces each new term before the narrator says its name.
 - [ ] Every chapter answers one question the viewer can repeat in one sentence.
@@ -60,7 +61,7 @@ An audit failure requires a script rewrite. A slower voice does not reduce the n
 The CLI prepares the prompt. It does not call an audit model itself.
 Keep the auditor separate from the agent that wrote the explanation. Do not send earlier drafts or explanations of difficult words.
 
-The prompt casts the auditor as a curious non-expert who hears the script once.
+The prompt casts the auditor as the viewer described in `depth.json`, hearing the script once. It passes the viewer description and the known terms as quoted data, and only the known terms that the script says; prior knowledge excuses those terms and nothing else. Without a profile (a project made before intake) it is a curious non-expert with the newcomer budget.
 It asks for every unfamiliar term or name in first-appearance order, plus a separate list of proper nouns.
 Each entry records its first global spoken-word number, starting at one.
 Word numbers continue across chapters. A term also records the chapter id at that position.
@@ -85,7 +86,7 @@ The result follows this shape:
 
 The checker validates the JSON and computes its own totals. It never accepts a model's pass flag.
 It counts spoken words with `src/words.ts`, so cue markup and Fish direction tags do not count.
-The ratio is total spoken words divided by distinct new terms. Exactly 150 words per term passes; anything below 150 fails.
+The ratio is total spoken words divided by distinct new terms. The minimum is the profile's `wordsPerTerm` (40 to 150); a ratio equal to it passes. The proper-noun limit is the profile's `properNouns` (3 to 15).
 A script with no new terms passes the term ratio check. Four proper nouns fail even when the ratio passes.
 
 The prompt includes a SHA-1 hash of chapter ids and narration texts.

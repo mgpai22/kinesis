@@ -12,6 +12,7 @@
 ## Rules
 
 - One version in five places: `.claude-plugin/plugin.json` `version`, `.antigravity-plugin/plugin.json` `version`, SKILL.md `metadata.version`, `skills/kinesis/scripts/package.json` `version`, and the top `##` heading of CHANGELOG.md. Change all five together.
+- The skill explains any subject, so `skills/` never names a subject it was tried on. Add each new test subject to `dev/subjects.txt`, which is gitignored because the names can be private; `dev/check-skill.ts` fails on a match and skips the check when the file is absent.
 - No symlinks under `skills/`. Codex drops them when it copies a plugin.
 - SKILL.md frontmatter holds only `name`, `description`, `license`, `compatibility` and `metadata`.
 - Keep SKILL.md and `references/` harness-neutral. Do not name one agent's tools there; put per-agent detail in `references/harnesses.md`.

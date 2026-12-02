@@ -18,6 +18,7 @@ export interface Chapter {
   keyframes?: number[];
   text: string;                 // filled by loadSB: narration joined with ' '
   mood?: Mood;                  // music mood of this chapter; default storyboard music.mood
+  plan?: string;                // hash of the plan.json entry this chapter was last written from (set by plan done)
 }
 
 export interface Storyboard {
@@ -33,6 +34,8 @@ export interface Storyboard {
   captions: { burn?: boolean };
   music: { enabled: boolean; volume: number; seed?: number; mood?: Mood; file?: string };   // file: own track, relative to work dir or absolute; overrides seed and moods
   chapters: Chapter[];
+  subject?: string;
+  topic?: string;
 }
 
 // work/audio/<id>/<gen>/take.json. Times are seconds from the start of that chapter's take (no lead added).

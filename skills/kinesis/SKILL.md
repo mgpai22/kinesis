@@ -14,7 +14,7 @@ compatibility: >
   Fish Audio API key with API balance, and network access (first-run package
   and Chromium install, Fish Audio). Linux, macOS, WSL, or Windows 10/11.
 metadata:
-  version: "0.3.0"
+  version: "0.4.0"
 ---
 
 # kinesis

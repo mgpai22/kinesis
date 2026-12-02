@@ -6,6 +6,8 @@ SKILL.md uses plain words for three things your agent does with its own tools:
 - **A fresh-context subagent**: a child agent that starts with no memory of this conversation. The term audit and the intake steps (drafting questions, writing the depth profile) need one each. Chapter work uses one per chapter.
 - **Send fixes back to the same subagent**: continue a chapter subagent so it keeps its chapter context.
 
+If your agent shows no path, find the folder that holds this SKILL.md yourself: look in the project's agent folder (such as `.<agent>/skills/kinesis/` at the working directory's root), then the same folder under your home directory. Never ask the user for it.
+
 No agent runs commands from the skill directory, so always write the full path: `sh <skill>/scripts/kinesis`. On native Windows, use `& bun --no-env-file --config=NUL '<skill>\scripts\kinesis.ts'` in PowerShell or `"<skill>\scripts\kinesis.cmd"` in cmd.
 
 Windows quoting:

@@ -38,15 +38,16 @@ On Windows, ask the user to close the video in any player before `final` or `ren
 
 1. **Understand the subject.** A video made from a README repeats what its viewers already know, so learn the subject at its source before you plan.
    - **A code repository.** Discover before you ask:
-     1. Run `discover <subject> --repo PATH`.
-     2. Follow [discover.md](references/discover.md) yourself, or give `<root>/_subjects/<subject>/discover-prompt.md` to a fresh-context subagent.
-     3. Fix `dossier.json` until `discover <subject> --check` passes.
-     4. Show the user the map, the slate of topics (start, how-to, inside, why) and the questions the dossier lists. Let them pick one topic per video.
-     5. One dossier serves many videos. It lives in `<root>/_subjects/<subject>/` and outlives `final`.
+     1. Run `discover <subject> --repo PATH`. It also writes `inventory.json`, every folder and docs page the dossier must account for.
+     2. Follow [discover.md](references/discover.md): `discover` splits the inventory into areas and writes one prompt per area in `<root>/_subjects/<subject>/prompts/`. Give each, unchanged and with nothing added about the subject, to its own fresh-context subagent, in parallel when you can. Each writes `parts/<area>.json`.
+     3. Run `discover <subject> --merge --check`, then fix `dossier.json` until the check passes. It fails while any inventory unit has no catalog entry.
+     4. Know the audience. Use the request's own words only when they name a role, such as "I need to start developing on this repository" (contributor) or "I just want to use it" (user). "Explain it", "for me" and "how it works" name no role. Otherwise ask before discovery, word for word: "Do you want to learn <subject> as a user, a power user, or a developer/contributor?" and wait for the reply. Do not suggest an answer. Record it with `series <subject> --audience <user|power-user|contributor> --said "<their words>"`; `series` refuses without it.
+     5. Plan: follow [series.md](references/series.md) to write one digest video of at most 12 minutes for that audience, plus the full series, until `series <subject> --check` passes. Then tell the user you have what you need and show what it prints, unchanged: the three choices (one digested video, every topic in its own video, or pick from the list) and one line per video. Start the digest with `init <slug> --subject <subject> --video digest`, or one series video with `--video <id>`.
+     6. One dossier serves many videos. It lives in `<root>/_subjects/<subject>/` and outlives `final`.
    - **Any other subject.** Verify uncertain claims at their source before intake.
 2. **Intake (every new video).** Run `init <slug> --title "Title"`, adding `--subject <subject> --topic <id>` for a repository topic. That writes `work/topic.md` with the topic's question, example and cited claims. Then run `intake <slug> request "<the user's request, verbatim>"`. Put the request in a file and pass `--file F` instead when it holds quotes or `& | < > ^`, which shells change. Add `--draft` when the request names a specific product, API, tool or workflow.
    - With `--draft`, give `work/intake-prompt.md` to a fresh-context subagent on the **lightest model your agent offers**; [harnesses.md](references/harnesses.md) says how to pick one. It writes `work/intake-questions.json` with up to four more questions. Do not draft them yourself. Without subagents, ask the user to paste the prompt into a new session on a small model and save the JSON reply.
-   - Run `intake <slug>`. It prints the questions, always starting with the fixed `depth` question. Ask the user each one word for word, with its example hints, using your agent's way of asking the user a question. Never answer for the user, never carry a depth over from another video, and never infer it from the request.
+   - Run `intake <slug>`. It prints the questions, always starting with the fixed `depth` question. When `work/topic.md` has an `Audience:` line, the user already answered depth by choosing the audience: record the answer it gives with `intake <slug> answer depth`, and do not ask again. Otherwise ask the user each one word for word, with its example hints, using your agent's way of asking the user a question. Never answer for the user, never carry a depth over from another video, and never infer it from the request.
    - Record each reply verbatim with `intake <slug> answer <id> "<their words>"`. Use `--file F` for a reply with quotes or `& | < > ^`, and put `--` before a reply that starts with `--`. A reply belongs to the question as it was shown. If a question changes, `intake` asks for that reply again.
    - Run `intake <slug>` again. Give the new `work/intake-prompt.md` to a fresh light-model subagent. It writes `work/depth.json`: a summary, what the viewer already knows, what to explain, cover or skip, what may appear on screen (code, requests…), the term budget and, if the user gave one, the length in minutes.
    - Run `intake <slug> --check`. Show the user the printed profile, and redo the answers if they disagree. A new request needs `request --force`, which also deletes the old questions, replies and profile.
@@ -174,8 +175,9 @@ Use local assets only. `init` copies KaTeX and its fonts into `work/runtime/kate
 | Command | Purpose |
 |---|---|
 | `doctor [--install]` | Check Bun, ffmpeg, Chromium, the Fish key, and Fish reachability |
-| `discover <subject> --repo PATH` / `discover <subject> --check` | Write the repository discovery prompt / check the dossier against the code |
-| `init <slug\|workdir> --title "…" [--plain] [--subject S --topic ID]` | Create the storyboard and local runtime |
+| `discover <subject> --repo PATH [--exclude a,b]` / `discover <subject> [--merge] [--check] [--map]` | Write the inventory and one discovery prompt per area / join the parts, check the dossier against the code, print every topic |
+| `series <subject> [--check]` | Write the series prompt / check that every topic is placed once and print the numbered video list |
+| `init <slug\|workdir> --title "…" [--plain] [--subject S (--topic ID \| --video ID)]` | Create the storyboard and local runtime |
 | `intake <slug> [request "…" [--draft] [--force] \| answer <id> "…"] [--file F] [--check]` | Run the per-video clarifying questions and depth profile |
 | `plan <slug> …` | Steer the chapter outline (see Plan API) |
 | `terms <slug>` / `terms <slug> --check` | Prepare the fresh-context term audit / enforce it |

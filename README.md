@@ -257,7 +257,7 @@ The CLI installs a fresh package set in its cache by itself when `package.json` 
 skills/kinesis/            the skill; the only folder installers copy
   SKILL.md, references/
   scripts/kinesis          launcher (kinesis.cmd on Windows); scripts/kinesis.ts is the CLI
-dev/                       probes and checks, not shipped
+dev/                       probes and checks, not shipped (see dev/README.md)
 docs/                      README images and demo, not shipped
 .claude-plugin/            plugin and marketplace manifests
 .antigravity-plugin/       Antigravity plugin manifest

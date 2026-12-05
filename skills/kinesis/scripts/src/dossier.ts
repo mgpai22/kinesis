@@ -65,22 +65,25 @@ export function git(args: string[], opts: { isolated?: boolean; stdin?: Buffer; 
 }
 
 // The user's credential helpers for an https origin, as -c settings for an isolated clone or fetch: credential.helper
-// and credential.<url>.helper from the system config (unless GIT_CONFIG_NOSYSTEM is set) and the global config, in
-// git's order. A repository's own config is never read, so the folder discover runs in cannot add a helper.
+// and the credential.<url>.helper entries for its host, from the system config (unless GIT_CONFIG_NOSYSTEM is set) and
+// the global config, in config order. An empty value stays in the list, since in git it clears every helper before it.
+// A repository's own config is never read, so the folder discover runs in cannot add a helper.
 export function credentialHelpers(url: string, env: Record<string, string | undefined> = process.env): string[] {
   if (!/^https:\/\//i.test(url)) return [];
   const host = new URL(url).hostname.toLowerCase(), out: string[] = [];
   for (const scope of [...env.GIT_CONFIG_NOSYSTEM ? [] : ['--system'], '--global']) {
-    const read = (...args: string[]) => {
-      const r = Bun.spawnSync(['git', 'config', scope, '--includes', ...args], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', env });
-      return r.success ? r.stdout.toString().split('\n').filter(Boolean) : [];
-    };
-    out.push(...read('--get-all', 'credential.helper').map(h => `credential.helper=${h}`));
-    for (const line of read('--get-regexp', '^credential\\..+\\.helper$')) {
-      const space = line.indexOf(' '), key = space < 0 ? line : line.slice(0, space), pattern = key.slice('credential.'.length, -'.helper'.length);
-      let patternHost = '';
-      try { patternHost = new URL(pattern.includes('://') ? pattern : `https://${pattern}`).hostname.toLowerCase(); } catch { continue; }
-      if (patternHost === host) out.push(`${key}=${space < 0 ? '' : line.slice(space + 1)}`);
+    // -z gives one record per entry, "key\nvalue\0", so empty values and values with spaces come through as written.
+    const r = Bun.spawnSync(['git', 'config', scope, '--includes', '-z', '--get-regexp', '^credential\\.(.+\\.)?helper$'], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', env });
+    if (!r.success) continue;
+    for (const entry of r.stdout.toString().split('\0').slice(0, -1)) {
+      const nl = entry.indexOf('\n'), key = nl < 0 ? entry : entry.slice(0, nl), value = nl < 0 ? '' : entry.slice(nl + 1);
+      if (key !== 'credential.helper') {
+        const pattern = key.slice('credential.'.length, -'.helper'.length);
+        let patternHost = '';
+        try { patternHost = new URL(pattern.includes('://') ? pattern : `https://${pattern}`).hostname.toLowerCase(); } catch { continue; }
+        if (patternHost !== host) continue;
+      }
+      out.push(`${key}=${value}`);
     }
   }
   return out;
@@ -803,6 +806,21 @@ if (import.meta.main) {
     const fill = git(['credential', 'fill'], { isolated: true, config: helpers, stdin: Buffer.from('protocol=https\nhost=example.com\npath=a/b.git\n\n') });
     assert.match(fill.stdout.toString(), /username=probe-user/, fill.stderr.toString());
     assert.deepEqual(credentialHelpers('file:///a/b.git', env), []);
+    // An empty credential.helper clears the helpers before it, as in git: the system helper is cleared by the global
+    // config, so the isolated git asks only the wanted helper and never gives the cleared one a get or a store.
+    const log = path.join(tmp, 'cleared.log').replaceAll('\\', '/'), system = path.join(tmp, 'system.gitconfig'), resetHome = path.join(tmp, 'reset-home');
+    const cleared = `!f() { echo cleared-$1 >> ${log}; }; f`, wanted = '!f() { test $1 = get && echo username=from-wanted && echo password=p; }; f';
+    fs.mkdirSync(resetHome);
+    fs.writeFileSync(system, `[credential]\n\thelper = "${cleared}"\n`);
+    fs.writeFileSync(path.join(resetHome, '.gitconfig'), `[credential]\n\thelper =\n\thelper = "${wanted}"\n`);
+    const resetEnv = { ...process.env, HOME: resetHome, USERPROFILE: resetHome, XDG_CONFIG_HOME: path.join(resetHome, 'xdg'), GIT_CONFIG_SYSTEM: system, GIT_CONFIG_NOSYSTEM: undefined, GIT_CONFIG_GLOBAL: undefined };
+    const resets = credentialHelpers('https://example.com/a/b.git', resetEnv);
+    assert.deepEqual(resets, [`credential.helper=${cleared}`, 'credential.helper=', `credential.helper=${wanted}`]);
+    const ask = Buffer.from('protocol=https\nhost=example.com\npath=a/b.git\n\n');
+    const got = git(['credential', 'fill'], { isolated: true, config: resets, stdin: ask });
+    assert.match(got.stdout.toString(), /username=from-wanted/, got.stderr.toString());
+    git(['credential', 'approve'], { isolated: true, config: resets, stdin: Buffer.from('protocol=https\nhost=example.com\npath=a/b.git\nusername=from-wanted\npassword=p\n\n') });
+    assert.equal(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '', '', 'a cleared helper ran');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   console.log('dossier ok');
 }

@@ -598,8 +598,11 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
 // discover reads the repository root at a commit and never writes inside it; the subject folder stays inside the output
 // root, checked before anything is created.
 {
-  ok(discover('sub', '--repo', path.join(subjectRepo, 'src')), 'discover from a subdirectory');
-  assert.equal(JSON.parse(fs.readFileSync(subjectFile('sub', 'source.json'), 'utf8')).repo, canonical(subjectRepo));
+  // --exclude is normalized segment by segment where discover reads it, the same way --check reads it back: the later
+  // --merge and --check of this subject pass with it.
+  ok(discover('sub', '--repo', path.join(subjectRepo, 'src'), '--exclude=reports /'), 'discover from a subdirectory');
+  const subSource = JSON.parse(fs.readFileSync(subjectFile('sub', 'source.json'), 'utf8')) as { repo: string; exclude: string[] };
+  assert.deepEqual([subSource.repo, subSource.exclude], [canonical(subjectRepo), ['reports']]);
   fs.mkdirSync(path.join(root, 'not-git'));
   fails(discover('plain', '--repo', path.join(root, 'not-git')), 'not in a git repository', 'discover outside git');
   fails(cli('discover', 'inner', '--repo', subjectRepo, '--out', path.join(subjectRepo, 'out')), 'overlaps the repository', 'output root inside the repository');

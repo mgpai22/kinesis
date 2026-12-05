@@ -714,6 +714,17 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [...allPart.topics, to
   assert.equal(spawnSync('git', ['-C', subjectRepo, '-c', 'user.name=k', '-c', 'user.email=k@k', '-c', 'commit.gpgsign=false', 'commit', '-qam', 'two']).status, 0);
   fails(init('after-commit', '--subject', 'sub', '--topic', 'all-t1'), 'the dossier for sub has no passing check', 'init after a new commit');
 }
+// The recovery for a stale dossier reruns discover with the saved --exclude prefixes, and runs as printed.
+{
+  ok(discover('excl', '--repo', subjectRepo, '--exclude', 'src'), 'discover with an exclusion');
+  fs.appendFileSync(path.join(subjectRepo, 'README.md'), 'stale\n');
+  assert.equal(spawnSync('git', ['-C', subjectRepo, '-c', 'user.name=k', '-c', 'user.email=k@k', '-c', 'commit.gpgsign=false', 'commit', '-qam', 'stale']).status, 0);
+  const stale = discover('excl', '--check');
+  const printed = stale.stderr.match(/Run ((?:sh|&) .* discover excl --repo .*?) to record the new commit/)?.[1];
+  assert.ok(printed && /--exclude src/.test(printed), `no --exclude in the recovery command\n${stale.stderr}`);
+  ok(process.platform === 'win32' ? spawnSync('powershell.exe', ['-NoProfile', '-Command', printed], { encoding: 'utf8' }) : spawnSync('sh', ['-c', printed], { encoding: 'utf8' }), 'the printed recovery command');
+  assert.deepEqual(JSON.parse(fs.readFileSync(subjectFile('excl', 'source.json'), 'utf8')).exclude, ['src']);
+}
 // --repo takes a git URL: the CLI clones it once into KINESIS_REPOS, reuses that clone without fetching, and fetches
 // again only with --refresh, recording each commit it reads.
 {

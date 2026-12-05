@@ -351,7 +351,8 @@ const discoverStart = (subject: string) => `Run ${cli('discover', subject, '--re
 const discoverFix = (subject: string, stale: boolean) => {
   if (!stale) return `Fix a reader's entries in its parts/<area>.json and run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}; fix project entries in dossier.json and run ${cli('discover', subject, '--check', ...rootArgs())}.`;
   const source = readJSON<Source>(path.join(subjectFolder(subject), 'source.json'));
-  const rerun = source?.origin ? ['--repo', source.origin, '--refresh'] : ['--repo', source?.repo ?? 'PATH'];
+  // The command reruns discover as it ran: the same origin or folder and the same --exclude prefixes.
+  const rerun = [...source?.origin ? ['--repo', source.origin, '--refresh'] : ['--repo', source?.repo ?? 'PATH'], ...source?.exclude?.length ? ['--exclude', source.exclude.join(',')] : []];
   return `Run ${cli('discover', subject, ...rerun, ...rootArgs())} to record the new commit, give each new prompt to its own fresh-context subagent, then run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}.`;
 };
 type Chosen = { kind: 'topic'; subject: string; dossier: Dossier; topic: Dossier['topics'][number] }

@@ -36,7 +36,8 @@ export function validatePlan(data: unknown): { plan?: PlanFile; errors: string[]
   for (const [i, e] of list.entries()) {
     const at = `chapters[${i}]`;
     if (typeof e !== 'object' || e === null || Array.isArray(e)) { errors.push(`${at} must be an object.`); continue; }
-    const c = e as Record<string, unknown>, bad = idProblem(c.id, true);
+    // `all` is reserved in the plan: `plan done all` marks every chapter.
+    const c = e as Record<string, unknown>, bad = idProblem(c.id, true) || (c.id === 'all' ? 'chapter id "all" is reserved for plan done all' : '');
     if (bad) errors.push(`${at}: ${bad}.`);
     else if (seen.has(c.id as string)) errors.push(`${at}.id ${c.id} repeats.`);
     else seen.add(c.id as string);
@@ -186,6 +187,6 @@ if (import.meta.main) {
   assert.deepEqual(unclaimed(plan, ['stems endpoint', 'polling the task', 'API']), ['polling the task', 'API']);
   plan.chapters[0]!.must.push('Capillary action');
   assert.deepEqual(unclaimed(plan, ['API', 'capillary']), ['API'], 'coverage matches whole words');
-  for (const id of ['out', 'score-0123456789abcdef', 'nul', 'COM1']) assert.ok(validatePlan({ chapters: [{ id, title: 'x', question: 'y', must: [], avoid: [] }] }).errors.length, id);
+  for (const id of ['out', 'score-0123456789abcdef', 'nul', 'COM1', 'all']) assert.ok(validatePlan({ chapters: [{ id, title: 'x', question: 'y', must: [], avoid: [] }] }).errors.length, id);
   console.log('plan.ts ok');
 }

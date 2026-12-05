@@ -124,7 +124,7 @@ If a requested topic has no official or documented answer, say so in the video a
 |---|---|
 | `plan <slug>` | Show the outline, each chapter's status and the must-cover items no chapter lists as a `must` point. Status: `new` (not in the storyboard yet), `unwritten` (a sync stub), `stale` (written from another entry or depth profile), `ok` |
 | `plan <slug> show <id>` | Show one entry as the chapter writer sees it |
-| `plan <slug> add <id> --title T --question Q [--depth D] [--after ID\|--before ID\|--first]` | Insert a chapter |
+| `plan <slug> add <id> --title T --question Q [--depth D] [--after ID\|--before ID\|--first]` | Insert a chapter; the id `all` is reserved for `done all` |
 | `plan <slug> set <id> [--title T] [--question Q] [--depth D]` | Change an entry; `--depth=` returns it to the video depth |
 | `plan <slug> must\|avoid <id> "point"` / `unmust\|unavoid <id> <n>` | Add or remove what the chapter must or must not say |
 | `plan <slug> move <id> --after ID\|--before ID\|--first` / `rm <id>` | Reorder (exactly one position) or remove |

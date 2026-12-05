@@ -687,9 +687,9 @@ function planEdit(work: string, act: string, id: string | undefined, pos: string
     }
     if (r.added.length) log(`added stub chapters ${r.added.join(', ')}; write them, then run ${cli('plan', work, 'done', r.added.join(','))}`);
   } else if (act === 'done') {
-    const p = loadPlan(work)!;
-    if (!id) die(`usage: ${cli('plan', work, 'done', '<id[,id…]>')} or ${cli('plan', work, 'done', 'all')}`);
-    const { video } = depthOf(work, true), ids = id === 'all' ? 'all' : id.split(',').filter(Boolean);
+    const p = loadPlan(work)!, ids = id === 'all' ? 'all' : (id ?? '').split(',').filter(Boolean);
+    if (!ids.length) die(`usage: ${cli('plan', work, 'done', '<id[,id…]>')} or ${cli('plan', work, 'done', 'all')}`);
+    const { video } = depthOf(work, true);
     const marked = tryDo(() => stamp(p, raw, ids, cmd, video));
     writeSB(raw); log(`marked written: ${marked.join(', ')}`);
   }

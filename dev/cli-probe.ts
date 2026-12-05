@@ -370,7 +370,7 @@ for (const enabled of [false, true]) {
   assert.match(passed.stdout, /minutes[\s\S]*4/);
 
   // Plan: reserved ids are refused before anything is written.
-  for (const id of ['score-0123456789abcdef', 'report']) fails(cli('plan', work, 'add', id, '--title', 'X', '--question', 'Y'), 'reserved', `plan add ${id}`);
+  for (const id of ['score-0123456789abcdef', 'report', 'all']) fails(cli('plan', work, 'add', id, '--title', 'X', '--question', 'Y'), 'reserved', `plan add ${id}`);
   ok(cli('plan', work, 'add', 'c1', '--title', 'Calling stems', '--question', 'How do I split a song?'), 'plan add c1');
   ok(cli('plan', work, 'add', 'c2', '--title', 'Polling', '--question', 'When is it done?', '--first'), 'plan add c2');
   fails(cli('plan', work, 'move', 'c2'), 'exactly one', 'move without a selector');
@@ -405,6 +405,7 @@ for (const enabled of [false, true]) {
   // Stubs are unwritten and cannot be marked done.
   assert.match(cli('plan', work).stdout, /unwritten/);
   fails(cli('plan', work, 'done', 'all'), 'still has its stub narration', 'done on stubs');
+  fails(cli('plan', work, 'done', ','), 'usage', 'done with an empty list');
   // Concurrent edits all survive.
   const runAsync = (args: string[]) => new Promise<number>(resolve => {
     const c = process.platform === 'win32'

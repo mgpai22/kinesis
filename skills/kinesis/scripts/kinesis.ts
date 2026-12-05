@@ -978,6 +978,15 @@ function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: str
   } catch (e) { die(e instanceof Error ? e.message : String(e)); }
   return { path: clone, origin: url };
 }
+// discover never writes in the repository it reads, and never reads its own output: the subject folder (where it would
+// be, links resolved) must not be the repository, inside it, or around it.
+function keepApart(subjectDirPath: string, repo: string) {
+  const missing: string[] = [];
+  let at = subjectDirPath;
+  while (!lexists(at) && path.dirname(at) !== at) { missing.unshift(path.basename(at)); at = path.dirname(at); }
+  const sub = path.join(realExisting(at) || at, ...missing), real = realExisting(repo) || repo;
+  if (sub === real || inside(real, sub) || inside(sub, real)) die(`the subject folder ${subjectDirPath} overlaps the repository ${repo}; discover never writes in the repository it reads. Pass --out DIR outside it.`);
+}
 function cmdDiscover(pos: string[], o: Options) {
   const subject = subjectOf(pos[1]), dir = subjectFolder(subject), repoArg = option(o, 'repo');
   if (repoArg === undefined && !lexists(path.join(dir, 'source.json'))) die(`no repository recorded for ${subject}. ${discoverStart(subject)}`);
@@ -1013,8 +1022,7 @@ function cmdDiscover(pos: string[], o: Options) {
     if (!repo) die(`--repo ${given} is not in a git repository; discover reads a git repository at its HEAD commit`);
     const commit = repoCommit(repo);
     if (!commit) die(`${repo} has no commit yet; discover reads a git repository at its HEAD commit`);
-    const out = realExisting(conceptRoot());
-    if (out === repo || inside(repo, out)) die(`the output root ${conceptRoot()} is inside ${repo}; discover never writes in the repository it reads. Pass --out DIR outside it.`);
+    keepApart(dir, repo);
     if (repo !== canonical(given)) log(`using the repository root ${repo}; --exclude leaves parts of it out`);
     let exclude: string[] = [];
     try { exclude = excludeList(option(o, 'exclude') ?? ''); } catch (e) { die(e instanceof Error ? e.message : String(e)); }
@@ -1023,6 +1031,7 @@ function cmdDiscover(pos: string[], o: Options) {
     putFile(sourceFile, JSON.stringify(source, null, 2));
   } else {
     const saved = readJSON<Partial<Source>>(sourceFile);
+    if (typeof saved?.repo === 'string') keepApart(dir, saved.repo);
     if (typeof saved?.repo !== 'string' || typeof saved.commit !== 'string') die(`no repository recorded for ${subject}. ${discoverStart(subject)}`);
     source = { repo: saved.repo, commit: saved.commit, exclude: Array.isArray(saved.exclude) ? saved.exclude : [] };
   }

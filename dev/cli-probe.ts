@@ -602,7 +602,14 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
   assert.equal(JSON.parse(fs.readFileSync(subjectFile('sub', 'source.json'), 'utf8')).repo, canonical(subjectRepo));
   fs.mkdirSync(path.join(root, 'not-git'));
   fails(discover('plain', '--repo', path.join(root, 'not-git')), 'not in a git repository', 'discover outside git');
-  fails(cli('discover', 'inner', '--repo', subjectRepo, '--out', path.join(subjectRepo, 'out')), 'inside .*discover never writes', 'output root inside the repository');
+  fails(cli('discover', 'inner', '--repo', subjectRepo, '--out', path.join(subjectRepo, 'out')), 'overlaps the repository', 'output root inside the repository');
+  // A repository at the subject folder itself, or inside it, is refused too, and nothing is written into it.
+  const demo = gitRepo(subjectFile('demo'), { 'a.ts': 'a\n' }), demoFiles = fs.readdirSync(demo).sort();
+  fails(discover('demo', '--repo', demo), 'overlaps the repository', 'a repository at the subject folder');
+  assert.deepEqual(fs.readdirSync(demo).sort(), demoFiles, 'discover wrote into the repository at its subject folder');
+  const nested = gitRepo(subjectFile('outer', 'nested'), { 'b.ts': 'b\n' });
+  fails(discover('outer', '--repo', nested), 'overlaps the repository', 'a repository inside the subject folder');
+  assert.deepEqual(fs.readdirSync(subjectFile('outer')), ['nested'], 'discover wrote around a repository inside its subject folder');
   assert.equal(fs.existsSync(path.join(subjectRepo, 'out')), false, 'discover wrote inside the repository');
   fails(discover('nosuch', '--check'), 'discover nosuch --repo PATH', 'check of an unknown subject');
   assert.equal(fs.existsSync(subjectFile('nosuch')), false, 'a refused check created the subject folder');

@@ -938,9 +938,12 @@ function cmdSeries(pos: string[], o: Options) {
 }
 // --repo names a folder, a git URL, or GitHub's owner/repo. A URL or owner/repo is cloned once into the repos cache,
 // outside any workspace, under a name that holds a hash of the whole origin, and reused as it is; --refresh fetches the
-// remote HEAD and checks it out. git uses the user's own config (credential helpers, url.*.insteadOf), but before reuse
-// the clone must be a plain folder inside the cache whose recorded origin is exactly the URL discover was given.
+// remote HEAD and checks it out. git uses the user's own config (credential helpers, url.*.insteadOf). The clone's remote
+// is named kinesis-source, whatever clone.defaultRemoteName or a global remote.origin says, and it must hold exactly the
+// URL discover was given, once across every config scope, and fetch where that URL leads after insteadOf. A new clone
+// is checked in a temporary folder and renamed into place only then, so a failed check leaves no cache entry.
 // Nothing else changes the clone. A folder that exists always wins over owner/repo.
+const SOURCE_REMOTE = 'kinesis-source';
 function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: string } {
   let target: { url: string; name: string } | null = null;
   try { target = lexists(path.resolve(arg)) ? null : originOf(arg); } catch (e) { die(`--repo: ${e instanceof Error ? e.message : String(e)}`); }
@@ -952,24 +955,29 @@ function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: str
     if (!r.success) throw new Error(`git ${args.filter(a => a !== '--quiet').join(' ')} failed: ${r.stderr.toString().trim()}`);
     return r.stdout.toString().trim();
   };
-  // The origin as the clone stored it: remote get-url would apply insteadOf rewrites and report the rewritten URL.
-  const sameOrigin = () => {
-    const got = run('-C', clone, 'config', '--get', 'remote.origin.url');
-    if (got !== url) throw new Error(`${clone} is a clone of ${got}, not ${url}; remove it and rerun`);
+  const verify = (at: string) => {
+    const urls = git(['-C', at, 'config', '--get-all', `remote.${SOURCE_REMOTE}.url`]).stdout.toString().split('\n').slice(0, -1);
+    if (urls.length !== 1 || urls[0] !== url) {
+      throw new Error(`remote.${SOURCE_REMOTE}.url in ${clone} reads ${JSON.stringify(urls)}, not only ${url}; remove any remote.${SOURCE_REMOTE}.url from your git config and any old clone at ${clone}, then rerun`);
+    }
+    const effective = run('-C', at, 'remote', 'get-url', SOURCE_REMOTE), expected = run('-C', at, 'ls-remote', '--get-url', url);
+    if (effective !== expected) throw new Error(`${clone} fetches from ${effective}, but ${url} leads to ${expected}; remove the clone and rerun`);
   };
   try {
     if (!lexists(clone)) {
-      // Cloned beside its final name and renamed, so an interrupted clone is never reused.
       const tmp = path.join(repos, `.${name}.${randomUUID()}.tmp`);
       fs.mkdirSync(repos, { recursive: true });
       log(`cloning ${url} into ${clone}`);
-      try { run('clone', '--quiet', '--', url, tmp); fs.renameSync(tmp, clone); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
-      sameOrigin();
+      try {
+        run('clone', '--quiet', '--origin', SOURCE_REMOTE, '--', url, tmp);
+        verify(tmp);
+        fs.renameSync(tmp, clone);
+      } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
       return { path: clone, origin: url };
     }
     const st = fs.lstatSync(clone);
     if (!st.isDirectory() || st.isSymbolicLink() || !inside(canonical(repos), canonical(clone))) throw new Error(`${clone} is not a plain folder inside ${repos}; remove it and rerun`);
-    sameOrigin();
+    verify(clone);
     if (refresh) {
       log(`fetching ${url} into ${clone}`);
       run('-C', clone, 'fetch', '--quiet', '--', url, 'HEAD');

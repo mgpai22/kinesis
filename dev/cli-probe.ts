@@ -793,8 +793,8 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   assert.ok(otherClone, 'two origins shared one clone');
   const otherHead = spawnSync('git', ['-C', otherBare, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
   assert.equal(JSON.parse(fs.readFileSync(subjectFile('other', 'source.json'), 'utf8')).commit, otherHead);
-  assert.equal(spawnSync('git', ['-C', path.join(repos, otherClone), 'remote', 'set-url', 'origin', url]).status, 0);
-  fails(run(['discover', 'other', '--repo', otherUrl, '--out', subjects], { env }), 'is a clone of', 'a cached clone of another origin');
+  assert.equal(spawnSync('git', ['-C', path.join(repos, otherClone), 'remote', 'set-url', 'kinesis-source', url]).status, 0);
+  fails(run(['discover', 'other', '--repo', otherUrl, '--out', subjects], { env }), 'remote\\.kinesis-source\\.url .* not only', 'a cached clone of another origin');
   // A URL with credentials is refused without echoing or saving them. The user's own url.*.insteadOf applies, as in their
   // shell, while the clone still records and checks the URL discover was given.
   const cred = run(['discover', 'cred', '--repo', 'https://user:tok3n@example.invalid/a/b.git', '--out', subjects], { env });
@@ -811,6 +811,19 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   ok(run(['discover', 'rewritten', '--repo', 'file:///nowhere/Probe.git', '--out', subjects], { env: rewriteEnv }), 'a clone through the user\'s insteadOf rewrite');
   assert.equal(JSON.parse(fs.readFileSync(subjectFile('rewritten', 'source.json'), 'utf8')).origin, 'file:///nowhere/Probe.git');
   ok(run(['discover', 'rewritten', '--repo', 'file:///nowhere/Probe.git', '--out', subjects], { env: rewriteEnv }), 'reuse of a clone made through a rewrite');
+  // The clone's remote is kinesis-source: a global remote.origin.url and clone.defaultRemoteName change nothing, while a
+  // global remote.kinesis-source.url is refused before the clone is renamed into the cache, so a retry without it works.
+  const head = spawnSync('git', ['-C', bare, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+  const globals = path.join(root, 'globals.gitconfig'), fresh = path.join(root, 'repos-fresh');
+  fs.writeFileSync(globals, `[remote "origin"]\n\turl = ${otherUrl}\n[clone]\n\tdefaultRemoteName = upstream\n`);
+  ok(run(['discover', 'globals', '--repo', url, '--out', subjects], { env: { ...env, KINESIS_REPOS: fresh, GIT_CONFIG_GLOBAL: globals } }), 'clone beside a global remote.origin.url and clone.defaultRemoteName');
+  assert.equal(JSON.parse(fs.readFileSync(subjectFile('globals', 'source.json'), 'utf8')).commit, head);
+  ok(run(['discover', 'globals', '--repo', url, '--out', subjects], { env: { ...env, KINESIS_REPOS: fresh, GIT_CONFIG_GLOBAL: globals } }), 'reuse beside the same globals');
+  const hijack = path.join(root, 'hijack.gitconfig'), empty = path.join(root, 'repos-empty');
+  fs.writeFileSync(hijack, `[remote "kinesis-source"]\n\turl = ${otherUrl}\n`);
+  fails(run(['discover', 'hijack', '--repo', url, '--out', subjects], { env: { ...env, KINESIS_REPOS: empty, GIT_CONFIG_GLOBAL: hijack } }), 'remote\\.kinesis-source\\.url', 'a global remote.kinesis-source.url');
+  assert.deepEqual(fs.readdirSync(empty), [], 'a refused clone stayed in the cache');
+  ok(run(['discover', 'hijack', '--repo', url, '--out', subjects], { env: { ...env, KINESIS_REPOS: empty } }), 'a retry without the global setting');
 }
 // final records the video in made.json when _subjects is a link to a folder inside the output root.
 {

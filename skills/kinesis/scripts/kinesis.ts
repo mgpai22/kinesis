@@ -98,6 +98,13 @@ function realExisting(p: string) {
   while (!lexists(p)) { const up = path.dirname(p); if (up === p) return ''; p = up; }
   try { return canonical(p); } catch { return ''; }
 }
+// p with links resolved as far as it exists, its missing components kept as given.
+function resolvedPath(p: string) {
+  const missing: string[] = [];
+  let at = path.resolve(p);
+  while (!lexists(at) && path.dirname(at) !== at) { missing.unshift(path.basename(at)); at = path.dirname(at); }
+  return path.join(realExisting(at) || at, ...missing);
+}
 // p, after checking that it stays inside root once every existing component (symlinks included) is resolved.
 function within(root: string, p: string, what = p) {
   const rr = realExisting(root), real = realExisting(p);
@@ -955,11 +962,11 @@ function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: str
   // git splits GIT_CEILING_DIRECTORIES (the cache root's parent, below) at the path-list delimiter.
   const split = (p: string) => path.dirname(p).includes(path.delimiter) && die(`KINESIS_REPOS path contains '${path.delimiter}'; set KINESIS_REPOS to a path without it`);
   split(repos);
+  split(resolvedPath(repos));
   try { fs.mkdirSync(repos, { recursive: true }); } catch (e) { die(`cannot create the clone cache ${repos}: ${e instanceof Error ? e.message : String(e)}`); }
   // Every git call here runs in the cache root and never looks above it for a repository, so the config the preflight
   // reads is the config the clone uses, wherever discover was started and wherever the cache lives.
   const root = canonical(repos);
-  split(root);
   const run = (...args: string[]) => {
     const r = git(args, { remote: true, root });
     if (!r.success) throw new Error(`git ${args.filter(a => a !== '--quiet').join(' ')} failed: ${r.stderr.toString().trim()}`);
@@ -1001,16 +1008,9 @@ function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: str
   return { path: clone, origin: url };
 }
 // discover never writes in the repository it reads, and never reads its own output: the subject folder and the
-// repository, each with links resolved as far as it exists and its missing components kept, must not be the same
-// folder or nested either way.
+// repository, each resolved as far as it exists, must not be the same folder or nested either way.
 function keepApart(subjectDirPath: string, repo: string) {
-  const resolved = (p: string) => {
-    const missing: string[] = [];
-    let at = path.resolve(p);
-    while (!lexists(at) && path.dirname(at) !== at) { missing.unshift(path.basename(at)); at = path.dirname(at); }
-    return path.join(realExisting(at) || at, ...missing);
-  };
-  const sub = resolved(subjectDirPath), real = resolved(repo);
+  const sub = resolvedPath(subjectDirPath), real = resolvedPath(repo);
   if (sub === real || inside(real, sub) || inside(sub, real)) die(`the subject folder ${subjectDirPath} overlaps the repository ${repo}; discover never writes in the repository it reads. Pass --out DIR outside it.`);
 }
 // The repository source.json recorded, for a command that reads it: it must still exist and stay apart from the subject.

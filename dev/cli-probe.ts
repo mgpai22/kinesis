@@ -876,6 +876,11 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
     const colon = path.join(root, 'a:b', 'cache');
     fails(run(['discover', 'colon', '--repo', url, '--out', subjects], { env: { ...env, KINESIS_REPOS: colon } }), "KINESIS_REPOS path contains ':'; set KINESIS_REPOS to a path without it", 'a cache path with :');
     assert.equal(fs.existsSync(path.join(root, 'a:b')), false, 'a refused cache path was created');
+    // The same through a link whose target holds the ':': refused before the cache folder is created.
+    fs.mkdirSync(path.join(root, 'c:d'));
+    fs.symlinkSync(path.join(root, 'c:d'), path.join(root, 'to-cd'));
+    fails(run(['discover', 'colon', '--repo', url, '--out', subjects], { env: { ...env, KINESIS_REPOS: path.join(root, 'to-cd', 'cache') } }), "KINESIS_REPOS path contains ':'", 'a linked cache parent with :');
+    assert.deepEqual(fs.readdirSync(path.join(root, 'c:d')), [], 'a refused linked cache path was created');
   }
 }
 // final records the video in made.json when _subjects is a link to a folder inside the output root.

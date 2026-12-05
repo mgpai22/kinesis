@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_VOICE, DEFAULT_MODEL, DEFAULT_TONE, type Storyboard } from './types';
-import { spokenTokens, spokenWords } from './words';
+import { hasPhrase, spokenTokens, spokenWords } from './words';
+import { readPinned } from './fsx.ts';
 
 export interface TermsFile {
   narrationHash: string;
@@ -41,11 +42,11 @@ export function narrationHash(sb: Storyboard, budget: TermBudget = DEFAULT_BUDGE
   return createHash('sha1').update(JSON.stringify(key ? [spoken, key] : spoken)).digest('hex');
 }
 
-// The known terms that occur in the script (a plural or other suffix still counts). Prior knowledge only excuses a
-// term the script actually says, so a broad list cannot empty the audit.
+// The known terms the script says as whole words (src/words.ts hasPhrase: a plural still counts, `cat` never matches
+// `catapult`). Prior knowledge only excuses a term the script actually says, so a broad list cannot empty the audit.
 export function knownInScript(sb: Storyboard, assumes: string[] = []): string[] {
-  const hay = ' ' + sb.chapters.map(c => spokenWords(c.text).join(' ')).join(' ');
-  return assumes.filter(a => { const w = spokenWords(a).join(' '); return w && hay.includes(' ' + w); });
+  const said = sb.chapters.flatMap(c => spokenWords(c.text));
+  return assumes.filter(a => hasPhrase(said, spokenWords(a)));
 }
 
 export function termPrompt(sb: Storyboard, budget: TermBudget = DEFAULT_BUDGET): string {
@@ -106,7 +107,7 @@ export function checkTerms(work: string, sb: Storyboard, budget: TermBudget = DE
   const file = join(work, 'terms.json');
   let data: unknown;
   try {
-    data = JSON.parse(readFileSync(file, 'utf8'));
+    data = JSON.parse(readPinned(file).toString('utf8'));
   } catch (error) {
     const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT';
     result.reasons.push(missing
@@ -249,6 +250,9 @@ if (import.meta.main) {
     chapter.text = text;
     assert.match(termPrompt(sb, deep), /<quoted-known>\n- magnet\n<\/quoted-known>/);
     assert.doesNotMatch(termPrompt(sb, deep), /quantum/, 'a known term the script never says is not passed on');
+    chapter.text = 'The catapult hurls two magnets.';
+    assert.deepEqual(knownInScript(sb, ['cat', 'magnet', 'two magnets', 'two magnet']), ['magnet', 'two magnets', 'two magnet'], 'known terms match whole words, plurals included');
+    chapter.text = text;
     assert.match(termPrompt(sb, deep), /<quoted-viewer>\na physicist\n/);
     // Every budget field and the profile hash invalidate an audit; the default budget keeps the old hash.
     for (const b of [{ ...deep, wordsPerTerm: 61 }, { ...deep, properNouns: 9 }, { ...deep, profile: 'p2' }]) assert.notEqual(narrationHash(sb, b), narrationHash(sb, deep));

@@ -23,7 +23,7 @@ import { areaPrompt, checkDossier, discoverPrompt, splitAreas, dossierHash, inve
 import { AUDIENCES, checkSeries, DIGEST_ID, formatSeries, readAudience, type Audience, seriesHash, seriesPrompt, type Series, type SeriesResult, type Video } from './src/series.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
 import { launchChromium } from './src/browser.ts';
-import { renameOverSync } from './src/fsx.ts';
+import { pins, readPinned, renameOverSync } from './src/fsx.ts';
 
 const HERE = import.meta.dir;
 const AUDIT_FPS = 4;
@@ -224,8 +224,12 @@ function scenePath(work: string, c: Chapter) {
 }
 function loadSB(work: string): Storyboard {
   const f = path.join(work, 'storyboard.json');
-  if (!fs.existsSync(f)) die(`no storyboard.json in ${work} (run init first)`);
-  return normalizeSB(work, JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard);
+  let text: string;
+  try { text = readPinned(f).toString('utf8'); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') die(`no storyboard.json in ${work} (run init first)`);
+    throw e;
+  }
+  return normalizeSB(work, JSON.parse(text) as Storyboard);
 }
 // Older storyboards may leave chapter ids out; they default to the chapter's position, 01, 02, …
 function defaultIds(sb: { chapters?: unknown }) {
@@ -499,16 +503,25 @@ const cmdFor = (work: string): Cmd => (command, ...args) => cli(command, work, .
 
 // ---------------- work files ----------------
 type WorkRead = { f: string; missing: boolean; data?: unknown; error?: string };
-// A JSON file directly in work/. Only a regular file counts: a link could point outside work/, and a dangling one
-// must not read as a missing file.
-function readWork(work: string, name: string): WorkRead {
+type WorkBytes = { f: string; bytes?: Buffer; error?: string };   // neither bytes nor error: the file is missing
+// The bytes of a file directly in work/. Only a regular file counts: a link could point outside work/, a dangling one
+// must not read as a missing file, and reading a FIFO would block.
+function workBytes(work: string, name: string): WorkBytes {
   const f = under(work, name);
   let st: fs.Stats;
   try { st = fs.lstatSync(f); } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { f, missing: true } : { f, missing: false, error: (e as Error).message };
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { f } : { f, error: (e as Error).message };
   }
-  if (!st.isFile()) return { f, missing: false, error: 'not a regular file (links are refused); replace it with the file itself' };
-  try { return { f, missing: false, data: JSON.parse(fs.readFileSync(f, 'utf8')) as unknown }; } catch (e) {
+  if (!st.isFile()) return { f, error: 'not a regular file (links are refused); replace it with the file itself' };
+  return { f, bytes: fs.readFileSync(f) };
+}
+// A JSON file directly in work/, read by workBytes, or the bytes final pinned for it.
+function readWork(work: string, name: string): WorkRead {
+  const pin = pins.get(path.resolve(work, name));
+  const { f, bytes, error }: WorkBytes = pin === undefined ? workBytes(work, name) : { f: under(work, name), bytes: pin ?? undefined };
+  if (error) return { f, missing: false, error };
+  if (!bytes) return { f, missing: true };
+  try { return { f, missing: false, data: JSON.parse(bytes.toString('utf8')) as unknown }; } catch (e) {
     return { f, missing: false, error: `not valid JSON: ${(e as Error).message}` };
   }
 }
@@ -519,31 +532,62 @@ function workJSON(work: string, name: string): unknown {
   return r.data;
 }
 // Commands that read, change and rewrite work files hold work/.kinesis.lock, a folder: mkdir is atomic, so two edits
-// never interleave and neither is lost. The exit hook removes the lock when die() ends the process inside it.
+// never interleave and neither is lost. The folder holds the owner's pid. It is removed when the command ends, when
+// die() ends it, and on SIGINT, SIGTERM or SIGHUP (the signal then takes effect once the edit is done); only a kill that
+// cannot be caught (SIGKILL, a crash, a power cut) leaves it behind.
 const WORK_LOCK_STALE_MS = 2 * 60_000;
+const LOCK_SIGNALS: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 function withLock<T>(work: string, fn: () => T): T {
-  const lock = under(work, '.kinesis.lock');
+  const lock = under(work, '.kinesis.lock'), owner = path.join(lock, 'pid');
+  const removeIt = `delete that folder (${WIN ? `Remove-Item -Recurse -Force ${shq(lock)}` : `rm -r ${shq(lock)}`})`;
   for (let waited = false; ; waited = true) {
     try { fs.mkdirSync(lock); break; } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
     let st: fs.Stats;
     try { st = fs.lstatSync(lock); } catch { continue; }
-    if (!st.isDirectory()) die(`${lock} is not a folder; remove it and rerun`);
-    if (Date.now() - st.mtimeMs > WORK_LOCK_STALE_MS) die(`another kinesis command has held ${lock} for over two minutes; if none is running, remove that folder and rerun`);
+    if (!st.isDirectory()) die(`${lock} is not a folder; ${removeIt.replace('folder', 'file')} and rerun`);
+    if (Date.now() - st.mtimeMs > WORK_LOCK_STALE_MS) {
+      let pid = 0;
+      try { pid = Number(fs.readFileSync(owner, 'utf8')) || 0; } catch { /* taken by a kinesis older than 0.3.0, or killed before writing it */ }
+      let running = false;
+      try { if (pid) { process.kill(pid, 0); running = true; } } catch (e) { running = (e as NodeJS.ErrnoException).code === 'EPERM'; }
+      die(running
+        ? `process ${pid} has held ${lock} for over two minutes and is still running. Wait for it to finish, or stop it, then rerun.`
+        : `${lock} was left by a kinesis command that was killed${pid ? ` (process ${pid}, which is no longer running)` : ''}. `
+          + `It is safe to delete once no other kinesis command is running on this project: ${removeIt}, then rerun.`);
+    }
     if (!waited) log(`waiting for another kinesis command to release ${lock}`);
     Bun.sleepSync(50);
   }
-  const release = () => { try { fs.rmSync(lock, { recursive: true, force: true }); } catch { /* the next run reports it once stale */ } };
+  let held = true;
+  const release = () => {
+    if (!held) return;
+    held = false;
+    try { fs.rmSync(lock, { recursive: true, force: true }); } catch (e) {
+      console.error(`[kinesis] WARNING: could not remove the lock ${lock}: ${(e as Error).message}. Other edits wait for it; once no kinesis command is running on this project, ${removeIt}.`);
+    }
+  };
+  // once: the listener is gone when it runs, so the signal raised again gets its default action and ends the process.
+  const onSignal = (sig: NodeJS.Signals) => { release(); process.kill(process.pid, sig); };
   process.once('exit', release);
-  try { return fn(); } finally { release(); process.removeListener('exit', release); }
+  for (const s of LOCK_SIGNALS) process.once(s, onSignal);
+  try {
+    fs.writeFileSync(owner, String(process.pid));
+    return fn();
+  } finally { release(); }
 }
-// User text, verbatim: the words after the action, or the contents of --file F (one trailing newline dropped).
-// Trimmed only to test for blank input.
+// User text, verbatim: the words after the action, or the contents of --file F. The file must be UTF-8: a UTF-8 BOM is
+// dropped, and so is one trailing newline. UTF-16 (the default of Windows PowerShell 5.1 Out-File and >) is refused,
+// since decoding it as UTF-8 would store NULs. Trimmed only to test for blank input.
 function userText(words: string[], o: Options, usage: string) {
   const file = option(o, 'file');
   if (file !== undefined && words.length) die(`give the text or --file, not both\n${usage}`);
   let t = words.join(' ');
   if (file !== undefined) {
-    try { t = fs.readFileSync(file, 'utf8').replace(/\r?\n$/, ''); } catch (e) { die(`cannot read ${file}: ${(e as Error).message}`); }
+    let b: Buffer;
+    try { b = fs.readFileSync(file); } catch (e) { die(`cannot read ${file}: ${(e as Error).message}`); }
+    const resave = 'Save it as UTF-8; in Windows PowerShell 5.1 write it with Out-File -Encoding utf8.';
+    if ((b[0] === 0xff && b[1] === 0xfe) || (b[0] === 0xfe && b[1] === 0xff) || b.includes(0)) die(`${file} is UTF-16 text, and --file takes UTF-8. ${resave}`);
+    try { t = new TextDecoder('utf-8', { fatal: true }).decode(b).replace(/\r?\n$/, ''); } catch { die(`${file} is not valid UTF-8. ${resave}`); }
   }
   if (!t.trim()) die(usage);
   return t;
@@ -564,9 +608,7 @@ function depthOf(work: string, strict: boolean): Depth {
   if (strict) log(`no ${INTAKE.intake}: using the strict newcomer budget (${DEFAULT_BUDGET.wordsPerTerm} words per term, ${DEFAULT_BUDGET.properNouns} proper nouns). New videos start with ${cli('intake', work, 'request', '…')}.`);
   return { budget: DEFAULT_BUDGET, video: '' };
 }
-function intakeRequest(work: string, pos: string[], o: Options) {
-  const usage = `usage: ${cli('intake', work, 'request', "<the user's request, verbatim>")} [--draft] [--force], or --file F in place of the text`;
-  const request = userText(pos.slice(3), o, usage);
+function intakeRequest(work: string, request: string, o: Options) {
   const got = readWork(work, INTAKE.intake), d = got.data as Partial<Intake> | undefined;
   const cur = !got.error && d && typeof d === 'object' && typeof d.request === 'string' ? d : undefined;
   if (!got.missing && !cur && !o.force) die(`${got.f} is unusable (${got.error ?? 'no request'}); pass --force to replace it`);
@@ -574,25 +616,35 @@ function intakeRequest(work: string, pos: string[], o: Options) {
   if (cur && !same && !o.force) die(`${INTAKE.intake} already has another request; pass --force to replace it with its questions, replies and profile`);
   // Questions, replies and profile belong to the request they were made for.
   if (!same) for (const f of [INTAKE.questions, INTAKE.profile, INTAKE.prompt]) fs.rmSync(under(work, f), { force: true });
-  const draft = o.draft ? true : same ? cur!.draft === true : false;
+  // Draft mode is the agent's choice for this request: repeating the request keeps it, --force resets it unless
+  // --draft is given again.
+  const draft = !!o.draft || (same && !o.force && cur!.draft === true);
   putFile(got.f, JSON.stringify({ request, draft, answers: same && cur!.answers && typeof cur!.answers === 'object' ? cur!.answers : {} }, null, 2));
 }
-function intakeAnswer(work: string, pos: string[], o: Options) {
-  const id = pos[3], usage = `usage: ${cli('intake', work, 'answer', '<id>', "<the user's words>")}, or --file F in place of the words`;
-  if (!id) die(usage);
+function intakeAnswer(work: string, id: string, version: string, words: string) {
   const r = checkIntake(work, cmdFor(work));
   if (!r.questions) die(`no questions to answer yet (stage: ${r.stage}).\n${r.reasons.join('\n')}`);
   const q = r.questions.find(x => x.id === id);
   if (!q) die(`no question ${id} (have: ${r.questions.map(x => x.id).join(', ')})`);
-  const words = userText(pos.slice(4), o, usage), intake = r.intake!;
-  // The reply is bound to the question as shown; rewording the question later voids it.
-  putFile(under(work, INTAKE.intake), JSON.stringify({ ...intake, answers: { ...intake.answers, [id]: { q: questionHash(q), text: words } } }, null, 2));
+  // The reply is bound to the question the user saw: the version printed with it. A question reworded since then
+  // refuses the reply, and rewording it later voids the reply.
+  if (version !== questionHash(q)) die(`question ${id} changed since version ${version} was shown, so this reply may answer another question; nothing was recorded. Run ${cli('intake', work)}, ask the user the question as printed now, and record the reply with its new version.`);
+  const intake = r.intake!;
+  putFile(under(work, INTAKE.intake), JSON.stringify({ ...intake, answers: { ...intake.answers, [id]: { q: version, text: words } } }, null, 2));
 }
 function cmdIntake(pos: string[], o: Options) {
   const work = workDir(pos[1]);
-  if (pos[2] === 'request') withLock(work, () => intakeRequest(work, pos, o));
-  else if (pos[2] === 'answer') withLock(work, () => intakeAnswer(work, pos, o));
-  else if (pos[2]) die(`unknown intake action ${pos[2]}; use request, answer, or --check`);
+  // The user's text is read before the lock, so a slow or blocked --file never holds up other edits.
+  if (pos[2] === 'request') {
+    const request = userText(pos.slice(3), o, `usage: ${cli('intake', work, 'request', "<the user's request, verbatim>")} [--draft] [--force], or --file F in place of the text`);
+    withLock(work, () => intakeRequest(work, request, o));
+  } else if (pos[2] === 'answer') {
+    const id = pos[3], version = option(o, 'q');
+    const usage = `usage: ${cli('intake', work, 'answer', '<id>', '--q', '<version>', "<the user's words>")}, or --file F in place of the words. ${cli('intake', work)} prints each question with its version.`;
+    if (!id || !version) die(usage);
+    const words = userText(pos.slice(4), o, usage);
+    withLock(work, () => intakeAnswer(work, id, version, words));
+  } else if (pos[2]) die(`unknown intake action ${pos[2]}; use request, answer, or --check`);
   const r = checkIntake(work, cmdFor(work));
   if (r.stage === 'answers') {
     console.log('Ask the user these, word for word, and record each reply:');
@@ -601,6 +653,7 @@ function cmdIntake(pos: string[], o: Options) {
       console.log(`\n[${q.id}] ${q.ask}${q.why ? `  (${q.why})` : ''}`);
       if (q.hints?.length) console.log(`  examples: ${q.hints.join(' | ')}`);
       console.log(!r.unanswered.includes(q.id) ? `  answered: ${a!.text}` : r.changed.includes(q.id) ? '  (the question changed after it was answered; ask again)' : '  (unanswered)');
+      console.log(`  version ${questionHash(q)}: record with ${cli('intake', work, 'answer', q.id, '--q', questionHash(q), "<the user's words>")}`);
     }
     console.log('');
   }
@@ -696,45 +749,71 @@ function planEdit(work: string, act: string, id: string | undefined, pos: string
     const p = loadPlan(work)!, e = entry(p); p.chapters = p.chapters.filter(x => x !== e); save(p);
   } else if (act === 'sync') {
     const p = loadPlan(work)!, r = tryDo(() => syncStoryboard(p, raw, !!o.prune, cmd));
-    // Everything is checked before the first write: the new storyboard, and the archive it appends to.
+    // Everything is checked before the first write: the new storyboard (every scene path and its resolved target), the
+    // archive it appends to, and the scenes to prune. Then the missing scenes are staged, and the JSON goes last.
     checkSB(work, r.sb);
-    const rf = 'storyboard.removed.json';
-    let archive: unknown[] = [];
+    const rf = under(work, 'storyboard.removed.json'), unchanged = 'Fix or move it, then rerun sync; nothing was changed.';
+    let archive: { old?: Buffer; next: string } | undefined;
     if (r.removed.length) {
-      const got = readWork(work, rf);
-      if (got.error) die(`${got.f}: ${got.error}. Fix or move it, then rerun sync; nothing was changed.`);
-      if (!got.missing) { if (!Array.isArray(got.data)) die(`${got.f} must hold a JSON array. Fix or move it, then rerun sync; nothing was changed.`); archive = got.data; }
-      putFile(under(work, rf), JSON.stringify([...archive, ...r.removed], null, 2));
-      log(`removed ${r.removed.map(c => c.id).join(', ')} -> ${rf}`);
+      const got = readWork(work, 'storyboard.removed.json');
+      if (got.error) die(`${got.f}: ${got.error}. ${unchanged}`);
+      if (!got.missing && !Array.isArray(got.data)) die(`${got.f} must hold a JSON array. ${unchanged}`);
+      archive = { old: got.missing ? undefined : fs.readFileSync(rf), next: JSON.stringify([...(got.data as unknown[] | undefined) ?? [], ...r.removed], null, 2) };
     }
-    putFile(sbf, JSON.stringify(r.sb, null, 2));
-    // A removed chapter's scene goes too while it is still the untouched starter scene and no kept chapter uses it.
-    const kept = new Set(r.sb.chapters.map(c => path.resolve(work, c.scene || `scenes/${c.id}.html`)));
-    for (const c of r.removed) {
-      const ch = { ...c, scene: c.scene || `scenes/${c.id}.html`, text: '' } as Chapter, f = scenePath(work, ch);
+    const sceneOf = (c: RawChapter) => scenePath(work, { ...c, scene: c.scene || `scenes/${c.id}.html`, text: '' } as Chapter);
+    const real = (f: string) => { try { return fs.realpathSync(f); } catch { return path.resolve(f); } };
+    const keptScenes = r.sb.chapters.map(sceneOf), kept = new Set(keptScenes.map(real));
+    // A removed chapter's scene goes too while it is still the untouched starter scene and no kept chapter uses it,
+    // by its own path or through a link.
+    const prune = r.removed.map(c => ({ c, f: sceneOf(c) })).filter(({ c, f }) => {
+      if (kept.has(real(f)) || !lexists(f) || !fs.statSync(f).isFile()) return false;
       const n = raw.chapters.findIndex(x => x.id === c.id) + 1;
-      if (!kept.has(f) && fs.existsSync(f) && fs.readFileSync(f, 'utf8') === sceneTemplate(raw.style ?? '3blue', ch, n)) {
-        fs.rmSync(f, { force: true }); log(`deleted the unused starter scene ${path.relative(work, f)}`);
+      return fs.readFileSync(f, 'utf8') === sceneTemplate(raw.style ?? '3blue', { ...c, text: '' } as Chapter, n);
+    }).map(x => x.f);
+    const created: string[] = [];
+    const undo = () => { for (const f of created.reverse()) fs.rmSync(f, { recursive: true, force: true }); };
+    try {
+      r.sb.chapters.forEach((c, i) => {
+        const f = keptScenes[i]!;
+        if (lexists(f)) return;
+        const dir = fs.mkdirSync(path.dirname(f), { recursive: true });
+        if (dir) created.push(dir);
+        putFile(f, sceneTemplate(raw.style ?? '3blue', { ...c, text: '' } as Chapter, i + 1)); created.push(f);
+      });
+      if (archive) putFile(rf, archive.next);
+      try { putFile(sbf, JSON.stringify(r.sb, null, 2)); } catch (e) {
+        if (archive) { if (archive.old) putFile(rf, archive.old); else fs.rmSync(rf, { force: true }); }
+        throw e;
       }
+    } catch (e) { undo(); die(`sync failed: ${e instanceof Error ? e.message : String(e)}. Nothing was changed.`); }
+    for (const f of created) if (fs.statSync(f).isFile()) log('created', path.relative(work, f));
+    if (r.removed.length) log(`removed ${r.removed.map(c => c.id).join(', ')} -> storyboard.removed.json`);
+    for (const f of prune) {
+      try { fs.rmSync(f, { force: true }); log(`deleted the unused starter scene ${path.relative(work, f)}`); } catch (e) { log(`could not delete the unused starter scene ${path.relative(work, f)}: ${(e as Error).message}`); }
     }
-    if (r.added.length) { log(`added stub chapters ${r.added.join(', ')}; write them, then run ${cli('plan', work, 'done', r.added.join(','))}`); cmdScaffold(['scaffold', work]); }
+    if (r.added.length) log(`added stub chapters ${r.added.join(', ')}; write them, then run ${cli('plan', work, 'done', r.added.join(','))}`);
   } else if (act === 'done') {
-    const p = loadPlan(work)!;
-    if (!id) die(`usage: ${cli('plan', work, 'done', '<id[,id…]>')} or ${cli('plan', work, 'done', 'all')}`);
-    const { video } = depthOf(work, true), ids = id === 'all' ? 'all' : id.split(',').filter(Boolean);
+    const p = loadPlan(work)!, ids = id === 'all' ? 'all' : (id ?? '').split(',').filter(Boolean);
+    if (!ids.length) die(`usage: ${cli('plan', work, 'done', '<id[,id…]>')} or ${cli('plan', work, 'done', 'all')}`);
+    const { video } = depthOf(work, true);
     const marked = tryDo(() => stamp(p, raw, ids, cmd, video));
     writeSB(raw); log(`marked written: ${marked.join(', ')}`);
   }
 }
-const PLAN_EDITS = ['import', 'add', 'set', 'must', 'avoid', 'unmust', 'unavoid', 'move', 'rm', 'sync', 'done'];
+// How many words each plan action takes after `plan <slug> <action>`. More is a mistake such as `sync --prune false`,
+// which would otherwise run as `sync --prune`.
+const PLAN_ARGS: Record<string, number> = { show: 1, import: 0, add: 1, set: 1, must: Infinity, avoid: Infinity, unmust: 2, unavoid: 2, move: 1, rm: 1, sync: 0, done: 1 };
+const PLAN_EDITS = Object.keys(PLAN_ARGS).filter(a => a !== 'show');
 function cmdPlan(pos: string[], o: Options) {
   const work = workDir(pos[1]), act = pos[2] ?? 'show', id = pos[3];
+  if (!Object.hasOwn(PLAN_ARGS, act)) die(`unknown plan action ${act}; use show, ${PLAN_EDITS.join(', ')}`);
+  const extra = pos.slice(3 + PLAN_ARGS[act]!);
+  if (extra.length) die(`plan ${act} takes ${PLAN_ARGS[act] ? `at most ${PLAN_ARGS[act]} argument(s)` : 'no arguments'}; unexpected: ${extra.join(' ')}. Switches such as --prune take no value. Nothing was changed.`);
   if (act === 'show' && id) {
     const e = loadPlan(work)!.chapters.find(x => x.id === id);
     if (!e) die(`no plan chapter ${id}`);
     process.stdout.write(entryBrief(e)); return;
   }
-  if (act !== 'show' && !PLAN_EDITS.includes(act)) die(`unknown plan action ${act}; use show, ${PLAN_EDITS.join(', ')}`);
   if (act !== 'show') withLock(work, () => planEdit(work, act, id, pos, o));
   const p = loadPlan(work, false);
   if (!p) { log(`no plan.json yet. Propose chapters with ${cli('plan', work, 'add', '<id>', '--title', '<title>', '--question', '<what it answers>')}, or run ${cli('plan', work, 'import')} on an existing storyboard.`); return; }
@@ -1456,20 +1535,42 @@ function publish(work: string, sb: Storyboard, keep: boolean) {
 }
 
 // ---------------- final (one shot) ----------------
-// The files the tts gates read. final compares their bytes before and after its run.
+// The files the tts gates read. final reads them once through workBytes, so a link or FIFO stops it before anything
+// blocks, pins those bytes for every gate, and compares them with the files again before it publishes.
 const GATED = ['storyboard.json', 'plan.json', INTAKE.intake, INTAKE.questions, INTAKE.profile, 'terms.json'];
-function inputsSnapshot(work: string) {
+function inputsSnapshot(work: string, pin = false) {
   const h = createHash('sha1');
-  for (const f of GATED) { h.update(f); try { h.update(fs.readFileSync(path.join(work, f))); } catch { h.update('\0missing'); } h.update('\0'); }
+  for (const name of GATED) {
+    const { f, bytes, error } = workBytes(work, name);
+    if (error) die(`${f}: ${error}`);
+    if (pin) pins.set(f, bytes ?? null);
+    h.update(name); h.update(bytes ?? '\0missing'); h.update('\0');
+  }
+  return h.digest('hex');
+}
+// The files a scene page loads from work/: everything in scenes/ and runtime/. final renders the clips and the
+// storyboard thumbnails in two passes, so it refuses to publish when these change between them.
+function sceneInputs(work: string) {
+  const h = createHash('sha1');
+  for (const dir of ['scenes', 'runtime']) {
+    const root = path.join(work, dir);
+    if (!fs.existsSync(root)) continue;
+    for (const e of fs.readdirSync(root, { recursive: true, encoding: 'utf8' }).sort()) {
+      const f = path.join(root, e), st = fs.statSync(f, { throwIfNoEntry: false });
+      h.update(`${dir}/${e}\0`);
+      if (st?.isFile()) h.update(fs.readFileSync(f));
+      h.update('\0');
+    }
+  }
   return h.digest('hex');
 }
 const FINAL_FLAGS = ['out', 'fps', 'keep', 'jobs', 'seg', 'force', 'model', 'voice'];
 async function cmdFinal(pos: string[], o: Options) {
   const bad = Object.keys(o).filter(k => !FINAL_FLAGS.includes(k));
   if (bad.length) die(`final does not accept ${bad.map(k => '--' + k).join(', ')}: it always renders, audits and publishes every chapter`);
-  // One snapshot: the storyboard loaded here is the one gated, voiced, rendered and published, and the inputs the gates
-  // read must still be the same before anything is published.
-  const work = workDir(pos[1]), snap = inputsSnapshot(work), sb = loadSB(work);
+  // One snapshot: the storyboard loaded here is the one gated, voiced, rendered and published, the gates read the
+  // pinned bytes, and the files must still hold them before anything is published.
+  const work = workDir(pos[1]), snap = inputsSnapshot(work, true), sb = loadSB(work);
   lint(sb);
   ttsGates(work, sb, false);
   await voiceChapters(work, sb, { force: false, model: option(o, 'model'), voice: option(o, 'voice'), check: false }, log);
@@ -1481,6 +1582,7 @@ async function cmdFinal(pos: string[], o: Options) {
   const unvoiced = T.chs.filter(c => !c.hasAudio && !isSilent(c.text)).map(c => c.id);
   if (unvoiced.length) die(`no take for ${unvoiced.join(', ')}; nothing published`);
   log(`render final: ${prof.w}x${prof.h}@${prof.fps}  ${T.chs.length} chapters  jobs=${jobs}  total ${clock(T.total)}`);
+  const scenes = sceneInputs(work);
   const errors = await renderChapters(work, sb, T, T.chs, prof, outDir, jobs, segSec);
   if (errors.length) die(`scene errors; nothing published:\n${errors.join('\n')}`);
   await stitch(work, sb, 'final', prof, jobs);
@@ -1489,6 +1591,7 @@ async function cmdFinal(pos: string[], o: Options) {
   const unaudited = T.chs.filter(c => !readJSON(path.join(work, 'audit', 'final', `${c.id}.report.json`))).map(c => c.id);
   if (unaudited.length) die(`no audit result for ${unaudited.join(', ')}; nothing published`);
   if (inputsSnapshot(work) !== snap) die(`${GATED.join(', ')} changed while final ran; nothing published. Rerun final.`);
+  if (sceneInputs(work) !== scenes) die('scenes/ or runtime/ changed while final ran, so the video and storyboard may show different scenes; nothing published. Rerun final.');
   publish(work, sb, !!o.keep);
 }
 
@@ -1588,7 +1691,7 @@ const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>; native Windo
   discover <subject> [--repo PATH [--exclude a/b,c]] [--merge] [--check] [--map]
   series <subject> [--check]
   init <slug|workdir> --title "Title" [--plain] [--subject S (--topic ID | --video ID)]
-  intake <slug> [request ("…" | --file F) [--draft] [--force] | answer <id> ("…" | --file F)] [--check]
+  intake <slug> [request ("…" | --file F) [--draft] [--force] | answer <id> --q <version> ("…" | --file F)] [--check]
   plan <slug> [show <id> | add <id> --title T --question Q [--depth D] [--after ID|--before ID|--first]
               | set <id> [--title T] [--question Q] [--depth D | --depth=] | must|avoid <id> "point" | unmust|unavoid <id> <n>
               | move <id> --after ID|--before ID|--first | rm <id> | sync [--prune] | done <id,…|all> | import [--force]]
@@ -1606,7 +1709,11 @@ const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>; native Windo
 Every new video starts with intake: the user answers the fixed depth question (and, with --draft, up to four
 questions a light-model subagent drafts) in their own words, and a light-model subagent turns the answers into
 depth.json, which sets the term budget. Once intake.json exists, terms and tts refuse until intake passes; a
-project without intake.json uses the strict newcomer budget. -- ends the options: later arguments are text.
+project without intake.json uses the strict newcomer budget. intake prints each question with its version; answer
+needs that version and refuses a reply when the question changed since. -- ends the options: later arguments are text.
+--file F reads UTF-8 text (a BOM is fine) and drops one trailing newline; UTF-16 is refused (Windows PowerShell 5.1:
+write the file with Out-File -Encoding utf8).
+intake request --force turns --draft off unless --draft is given again; repeating a request without --force keeps it.
 plan.json is optional; once present, tts and final refuse while a chapter is new, unwritten, stale or out of order.
 Switches (--force, --prune, --skip-audit, …) take no value. --skip-audit skips only the term audit.
 Storyboard music: { enabled, volume, seed, mood, file }. Moods: calm, curious, tense, resolve; a chapter

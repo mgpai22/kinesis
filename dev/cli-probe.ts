@@ -4,6 +4,7 @@
 // Usage: bun dev/cli-probe.ts
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -306,12 +307,21 @@ for (const enabled of [false, true]) {
   fs.writeFileSync(path.join(root, 'request.txt'), request + '\n');
   ok(cli('intake', work, 'request', '--file', path.join(root, 'request.txt')), 'intake request --file');
   assert.equal(json('intake.json').request, request);
+  // --file takes UTF-8: a BOM and one trailing newline are dropped (the same request again needs no --force); UTF-16 is refused.
+  fs.writeFileSync(path.join(root, 'request-bom.txt'), '\ufeff' + request + '\r\n');
+  ok(cli('intake', work, 'request', '--file', path.join(root, 'request-bom.txt')), 'intake request --file with a UTF-8 BOM');
+  assert.equal(json('intake.json').request, request);
+  fs.writeFileSync(path.join(root, 'request-16.txt'), Buffer.from('\ufeff' + request, 'utf16le'));
+  fails(cli('intake', work, 'request', '--file', path.join(root, 'request-16.txt')), 'is UTF-16 text.*Out-File -Encoding utf8', 'UTF-16 --file');
   fs.writeFileSync(path.join(root, 'blank.txt'), '  \n');
   fails(cli('intake', work, 'request', '--force', '--file', path.join(root, 'blank.txt')), 'usage', 'blank request');
   // Without --draft the fixed depth question is asked at once; -- passes a reply that starts with --.
   const asked = cli('intake', work);
   assert.match(asked.stdout, /\[depth\] In your own words/);
-  ok(cli('intake', work, 'answer', 'depth', '--', '--deep: endpoints and JSON bodies'), 'answer after --');
+  const versionOf = (out: string, id: string) => out.match(new RegExp(`\\[${id}\\][^[]*version (\\w+)`))![1]!;
+  assert.equal(versionOf(asked.stdout, 'depth'), questionHash(DEPTH_QUESTION));
+  fails(cli('intake', work, 'answer', 'depth', 'no version'), 'usage', 'answer without --q');
+  ok(cli('intake', work, 'answer', 'depth', '--q', versionOf(asked.stdout, 'depth'), '--', '--deep: endpoints and JSON bodies'), 'answer after --');
   assert.equal(json('intake.json').answers.depth.text, '--deep: endpoints and JSON bodies');
   assert.equal(json('intake.json').answers.depth.q, questionHash(DEPTH_QUESTION));
   fs.writeFileSync(f('depth.json'), '{}');
@@ -323,7 +333,7 @@ for (const enabled of [false, true]) {
   assert.match(read('intake-prompt.md'), /explain the Suno API and stems/);
   // A malformed questions file is a clear error with the next step, never a stack trace.
   fs.writeFileSync(f('intake-questions.json'), '{"questions":{}}');
-  const bad = cli('intake', work, 'answer', 'goal', 'x');
+  const bad = cli('intake', work, 'answer', 'goal', '--q', 'x', 'x');
   fails(bad, 'no questions to answer yet', 'answer with malformed questions');
   noTrace(bad, 'answer with malformed questions');
   fs.writeFileSync(f('intake-questions.json'), '{"questions":');
@@ -333,9 +343,17 @@ for (const enabled of [false, true]) {
   const goal = { id: 'goal', ask: 'What will you build?', hints: ['a remixer'] };
   fs.writeFileSync(f('intake-questions.json'), JSON.stringify({ requestHash: requestHash('another'), questions: [goal] }));
   assert.match(cli('intake', work, '--check').stdout, /drafted for another request/);
-  fs.writeFileSync(f('intake-questions.json'), JSON.stringify({ requestHash: requestHash('explain the Suno API and stems'), questions: [goal] }));
-  ok(cli('intake', work, 'answer', 'depth', 'endpoint level, I write code'), 'answer depth');
-  ok(cli('intake', work, 'answer', 'goal', 'a stem remixer'), 'answer goal');
+  const qfile = (q: object) => fs.writeFileSync(f('intake-questions.json'), JSON.stringify({ requestHash: requestHash('explain the Suno API and stems'), questions: [q] }));
+  qfile(goal);
+  const questionsShown = cli('intake', work).stdout;
+  // A question reworded between showing and recording refuses the reply, which answers the old wording.
+  qfile({ ...goal, ask: 'What must never appear?' });
+  const kept = read('intake.json');
+  fails(cli('intake', work, 'answer', 'goal', '--q', versionOf(questionsShown, 'goal'), 'pricing'), 'goal changed since version', 'answer to a reworded question');
+  assert.equal(read('intake.json'), kept, 'a refused answer changed intake.json');
+  qfile(goal);
+  ok(cli('intake', work, 'answer', 'depth', '--q', versionOf(questionsShown, 'depth'), 'endpoint level, I write code'), 'answer depth');
+  ok(cli('intake', work, 'answer', 'goal', '--q', versionOf(questionsShown, 'goal'), 'a stem remixer'), 'answer goal');
   // A reworded question voids its reply.
   fs.writeFileSync(f('intake-questions.json'), JSON.stringify({ requestHash: requestHash('explain the Suno API and stems'), questions: [{ ...goal, ask: 'What will you ship?' }] }));
   const reworded = cli('intake', work);
@@ -352,14 +370,21 @@ for (const enabled of [false, true]) {
   assert.match(passed.stdout, /minutes[\s\S]*4/);
 
   // Plan: reserved ids are refused before anything is written.
-  for (const id of ['score-0123456789abcdef', 'report']) fails(cli('plan', work, 'add', id, '--title', 'X', '--question', 'Y'), 'reserved', `plan add ${id}`);
+  for (const id of ['score-0123456789abcdef', 'report', 'all']) fails(cli('plan', work, 'add', id, '--title', 'X', '--question', 'Y'), 'reserved', `plan add ${id}`);
   ok(cli('plan', work, 'add', 'c1', '--title', 'Calling stems', '--question', 'How do I split a song?'), 'plan add c1');
   ok(cli('plan', work, 'add', 'c2', '--title', 'Polling', '--question', 'When is it done?', '--first'), 'plan add c2');
   fails(cli('plan', work, 'move', 'c2'), 'exactly one', 'move without a selector');
   fails(cli('plan', work, 'move', 'c2', '--after', 'c1', '--first'), 'exactly one', 'move with two selectors');
+  const planBefore = read('plan.json');
+  fails(cli('plan', work, 'move', 'c2', '--after='), '--after needs a chapter id', 'move with an empty selector');
+  assert.equal(read('plan.json'), planBefore, 'a refused move changed plan.json');
   ok(cli('plan', work, 'move', 'c2', '--after', 'c1'), 'move');
   // Switches take no value.
   fails(cli('plan', work, 'sync', '--prune=false'), 'is a switch', '--prune=false');
+  // A separate word after a switch is an unexpected argument, not its value: nothing is pruned.
+  const beforeFalse = read('storyboard.json');
+  fails(cli('plan', work, 'sync', '--prune', 'false'), 'takes no arguments; unexpected: false', 'sync --prune false');
+  assert.equal(read('storyboard.json'), beforeFalse, 'sync --prune false changed the storyboard');
   // The gate names the sync that works on a new video: init's placeholder is not in the plan, so --prune.
   const shown = cli('plan', work);
   assert.match(shown.stdout, /must-cover items that no chapter lists as a must point: stems endpoint/);
@@ -380,6 +405,7 @@ for (const enabled of [false, true]) {
   // Stubs are unwritten and cannot be marked done.
   assert.match(cli('plan', work).stdout, /unwritten/);
   fails(cli('plan', work, 'done', 'all'), 'still has its stub narration', 'done on stubs');
+  fails(cli('plan', work, 'done', ','), 'usage', 'done with an empty list');
   // Concurrent edits all survive.
   const runAsync = (args: string[]) => new Promise<number>(resolve => {
     const c = process.platform === 'win32'
@@ -425,6 +451,41 @@ for (const enabled of [false, true]) {
   fails(cli('plan', work, 'sync', '--prune'), 'no chapters', 'sync to an empty plan');
   assert.equal(read('storyboard.json'), sb1);
 }
+// The work lock: a command interrupted while it holds the lock removes it, and the signal still ends the command;
+// --file is read before the lock is taken; a lock left by a killed command says when it is safe to delete.
+if (process.platform !== 'win32') {
+  const big = { chapters: Array.from({ length: 3000 }, (_, i) => ({ id: `c${i}`, title: `C${i}`, question: 'Q', must: [], avoid: [] })) };
+  for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+    const work = path.join(root, `lock-${sig}`, 'work'), lock = path.join(work, '.kinesis.lock');
+    ok(cli('init', work), 'init');
+    fs.writeFileSync(path.join(work, 'plan.json'), JSON.stringify(big));
+    const child = spawn('sh', [CLI, 'plan', work, 'sync', '--prune'], { stdio: 'ignore' }), closed = once(child, 'close');
+    while (!fs.existsSync(lock) && child.exitCode === null) await Bun.sleep(1);
+    child.kill(sig);
+    const [, signal] = await closed;
+    assert.equal(signal, sig, `${sig} did not end the command`);
+    assert.equal(fs.existsSync(lock), false, `${sig} left the work lock behind`);
+  }
+  const work = path.join(root, 'lock-file', 'work'), lock = path.join(work, '.kinesis.lock'), fifo = path.join(root, 'request.fifo');
+  ok(cli('init', work), 'init');
+  assert.equal(spawnSync('mkfifo', [fifo]).status, 0);
+  const request = spawn('sh', [CLI, 'intake', work, 'request', '--file', fifo], { stdio: 'ignore' }), requested = once(request, 'close');
+  await Bun.sleep(500);
+  const edit = spawnSync('sh', [CLI, 'plan', work, 'add', 'c1', '--title', 'C1', '--question', 'Q'], { encoding: 'utf8', timeout: 20_000 });
+  ok(edit, 'plan add while intake request waits for its --file');
+  fs.writeFileSync(fifo, 'the request\n');
+  assert.equal((await requested)[0], 0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(work, 'intake.json'), 'utf8')).request, 'the request');
+  fs.mkdirSync(lock);
+  const dead = spawnSync('true').pid;
+  fs.writeFileSync(path.join(lock, 'pid'), String(dead));
+  const old = new Date(Date.now() - 3 * 60_000);
+  fs.utimesSync(lock, old, old);
+  const stale = cli('plan', work, 'add', 'c2', '--title', 'C2', '--question', 'Q');
+  fails(stale, `process ${dead}, which is no longer running\\)\\. It is safe to delete`, 'stale lock');
+  assert.equal(spawnSync('sh', ['-c', stale.stderr.match(/\((rm -r [^)]*)\)/)![1]!]).status, 0, 'the printed rm command');
+  ok(cli('plan', work, 'add', 'c2', '--title', 'C2', '--question', 'Q'), 'plan add after the stale lock is deleted');
+}
 // Two storyboard chapters with one id: plan commands refuse before writing. A storyboard without ids imports, and
 // the ids it was given are saved.
 {
@@ -439,6 +500,71 @@ for (const enabled of [false, true]) {
   ok(cli('plan', noIds, 'import'), 'plan import without ids');
   assert.deepEqual(JSON.parse(fs.readFileSync(sbf, 'utf8')).chapters.map((c: { id: string }) => c.id), ['01', '02']);
   assert.match(cli('plan', noIds).stdout, /storyboard matches plan/);
+}
+// A failed plan sync changes nothing: here scenes/ is a file, so the stub scene cannot be staged. A prune never deletes
+// a scene that a kept chapter uses through a link.
+{
+  const work = path.join(root, 'sync-fail', 'work'), f = (n: string) => path.join(work, n);
+  ok(cli('init', work), 'init sync-fail');
+  ok(cli('plan', work, 'add', 'c1', '--title', 'C1', '--question', 'Q'), 'plan add');
+  const starter = fs.readFileSync(f('scenes/01-hook.html'));
+  fs.rmSync(f('scenes'), { recursive: true });
+  fs.writeFileSync(f('scenes'), 'not a folder');
+  const bytes = () => ['plan.json', 'storyboard.json', 'scenes'].map(n => fs.readFileSync(f(n), 'utf8')).join('\0') + fs.existsSync(f('storyboard.removed.json'));
+  const before = bytes();
+  fails(cli('plan', work, 'sync', '--prune'), 'Nothing was changed', 'sync with scenes/ a file');
+  assert.equal(bytes(), before, 'a failed sync changed files');
+  fs.rmSync(f('scenes'));
+  fs.mkdirSync(f('scenes'));
+  fs.writeFileSync(f('scenes/01-hook.html'), starter);
+  let linked = true;
+  try { fs.symlinkSync('01-hook.html', f('scenes/alias.html')); } catch (e) {
+    if (process.platform !== 'win32' || (e as NodeJS.ErrnoException).code !== 'EPERM') throw e;
+    linked = false;
+  }
+  if (linked) {
+    const sb = JSON.parse(fs.readFileSync(f('storyboard.json'), 'utf8'));
+    sb.chapters.push({ id: 'c1', title: 'C1', scene: 'scenes/alias.html', narration: 'One two.' });
+    fs.writeFileSync(f('storyboard.json'), JSON.stringify(sb));
+    ok(cli('plan', work, 'sync', '--prune'), 'sync with a linked scene');
+    assert.deepEqual(fs.readFileSync(f('scenes/alias.html')), starter, 'sync pruned a scene a kept chapter uses');
+  }
+}
+// final publishes nothing when a scene changes after its clip renders: the storyboard pass would show the new scene.
+{
+  const { work } = project('final-scene', [{ id: 'c1', narration: '{pause}' }], { music: { enabled: false, volume: 0 } });
+  fs.writeFileSync(path.join(work, 'terms.json'), JSON.stringify({ narrationHash: narrationHash({ chapters: [{ id: 'c1', text: '{pause}' }] } as Storyboard), terms: [], properNouns: [] }));
+  const meta = path.join(work, 'final', 'clips', 'c1.meta.json'), args = ['final', work, '--keep', '--fps', '2'];
+  const child = process.platform === 'win32'
+    ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${[`${CLI}.cmd`, ...args].map(a => `"${a}"`).join(' ')}"`], { windowsVerbatimArguments: true })
+    : spawn('sh', [CLI, ...args]);
+  let err = '';
+  child.stderr.on('data', d => (err += d));
+  const code = once(child, 'close').then(([c]) => (c as number | null) ?? 1);
+  while (!fs.existsSync(meta) && child.exitCode === null) await Bun.sleep(5);
+  fs.appendFileSync(path.join(work, 'scenes', '01-hook.html'), '<!-- edited after the clip rendered -->');
+  assert.equal(await code, 1, err);
+  assert.match(err, /scenes\/ or runtime\/ changed while final ran/);
+  assert.deepEqual(fs.readdirSync(path.dirname(work)).filter(f => f.endsWith('.mp4')), [], 'final published after a scene changed');
+}
+// final reads its gated files only as regular files: a FIFO plan.json stops it at once instead of blocking.
+if (process.platform !== 'win32') {
+  const { work } = project('final-fifo', [{ id: 'c1', narration: 'One two.' }]);
+  assert.equal(spawnSync('mkfifo', [path.join(work, 'plan.json')]).status, 0);
+  const r = spawnSync('sh', [CLI, 'final', work, '--keep'], { encoding: 'utf8', timeout: 30_000 });
+  fails(r, 'plan\\.json: not a regular file', 'final with a FIFO plan.json');
+}
+// --draft is kept when the same request is repeated, and reset by --force unless --draft is given again.
+{
+  const work = path.join(root, 'draft', 'work'), draft = () => JSON.parse(fs.readFileSync(path.join(work, 'intake.json'), 'utf8')).draft;
+  ok(cli('init', work), 'init draft');
+  ok(cli('intake', work, 'request', '--draft', 'the Suno API'), 'request --draft');
+  ok(cli('intake', work, 'request', 'the Suno API'), 'the same request again');
+  assert.equal(draft(), true, 'repeating a request dropped --draft');
+  ok(cli('intake', work, 'request', '--force', 'the Suno API'), 'request --force');
+  assert.equal(draft(), false, '--force kept --draft');
+  ok(cli('intake', work, 'request', '--force', '--draft', 'the Suno API'), 'request --force --draft');
+  assert.equal(draft(), true);
 }
 fs.rmSync(root, { recursive: true, force: true });
 console.log('cli-probe ok');

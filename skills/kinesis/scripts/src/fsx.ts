@@ -1,5 +1,16 @@
-import { renameSync } from 'node:fs';
+import { readFileSync, renameSync } from 'node:fs';
 import { rename } from 'node:fs/promises';
+import { resolve } from 'node:path';
+
+// final pins the bytes of the work files its gates read (absolute path -> bytes, null for a missing file), so every
+// gate sees the bytes final checked and compares, never a later edit.
+export const pins = new Map<string, Buffer | null>();
+// f's pinned bytes, else the file's; a file pinned as missing throws ENOENT like a missing file.
+export function readPinned(f: string): Buffer {
+  const p = pins.get(resolve(f));
+  if (p === null) throw Object.assign(new Error(`ENOENT: no such file or directory, open '${f}'`), { code: 'ENOENT' });
+  return p ?? readFileSync(f);
+}
 
 // On Windows a rename over a file can fail for a moment while antivirus, the search indexer or a media player
 // holds src or dst open; retry those codes briefly. Elsewhere a rename is atomic and never needs this.

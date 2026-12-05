@@ -986,21 +986,32 @@ function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: str
   } catch (e) { die(e instanceof Error ? e.message : String(e)); }
   return { path: clone, origin: url };
 }
-// discover never writes in the repository it reads, and never reads its own output: the subject folder (where it would
-// be, links resolved) must not be the repository, inside it, or around it.
+// discover never writes in the repository it reads, and never reads its own output: the subject folder and the
+// repository, each with links resolved as far as it exists and its missing components kept, must not be the same
+// folder or nested either way.
 function keepApart(subjectDirPath: string, repo: string) {
-  const missing: string[] = [];
-  let at = subjectDirPath;
-  while (!lexists(at) && path.dirname(at) !== at) { missing.unshift(path.basename(at)); at = path.dirname(at); }
-  const sub = path.join(realExisting(at) || at, ...missing), real = realExisting(repo) || repo;
+  const resolved = (p: string) => {
+    const missing: string[] = [];
+    let at = path.resolve(p);
+    while (!lexists(at) && path.dirname(at) !== at) { missing.unshift(path.basename(at)); at = path.dirname(at); }
+    return path.join(realExisting(at) || at, ...missing);
+  };
+  const sub = resolved(subjectDirPath), real = resolved(repo);
   if (sub === real || inside(real, sub) || inside(sub, real)) die(`the subject folder ${subjectDirPath} overlaps the repository ${repo}; discover never writes in the repository it reads. Pass --out DIR outside it.`);
+}
+// The repository source.json recorded, for a command that reads it: it must still exist and stay apart from the subject.
+function savedSource(subject: string, dir: string): Source {
+  const saved = readJSON<Partial<Source>>(path.join(dir, 'source.json'));
+  if (typeof saved?.repo !== 'string' || typeof saved.commit !== 'string') die(`no repository recorded for ${subject}. ${discoverStart(subject)}`);
+  if (!lexists(saved.repo)) die(`the repository recorded for ${subject}, ${saved.repo}, no longer exists; if it moved, run ${cli('discover', subject, '--repo', 'PATH', ...rootArgs())}`);
+  keepApart(dir, saved.repo);
+  return { repo: saved.repo, commit: saved.commit, exclude: Array.isArray(saved.exclude) ? saved.exclude : [], ...typeof saved.origin === 'string' ? { origin: saved.origin } : {} };
 }
 function cmdDiscover(pos: string[], o: Options) {
   const subject = subjectOf(pos[1]), dir = subjectFolder(subject), repoArg = option(o, 'repo');
   if (repoArg === undefined && !lexists(path.join(dir, 'source.json'))) die(`no repository recorded for ${subject}. ${discoverStart(subject)}`);
-  // A repository recorded by an older run is checked too, before --merge or --check writes anything.
-  const recorded = readJSON<Partial<Source>>(path.join(dir, 'source.json'))?.repo;
-  if (typeof recorded === 'string') keepApart(dir, recorded);
+  // --merge and --check read the saved source when no --repo replaces it: check it before they write anything.
+  if (repoArg === undefined && (o.merge || o.check)) savedSource(subject, dir);
   if (o.merge) {
     let merged;
     try { merged = mergeParts(dir); } catch (e) { die(`discover --merge refused; dossier.json is unchanged:\n${e instanceof Error ? e.message : String(e)}`); }
@@ -1043,10 +1054,7 @@ function cmdDiscover(pos: string[], o: Options) {
     fs.mkdirSync(dir, { recursive: true });
     putFile(sourceFile, JSON.stringify(source, null, 2));
   } else {
-    const saved = readJSON<Partial<Source>>(sourceFile);
-    if (typeof saved?.repo === 'string') keepApart(dir, saved.repo);
-    if (typeof saved?.repo !== 'string' || typeof saved.commit !== 'string') die(`no repository recorded for ${subject}. ${discoverStart(subject)}`);
-    source = { repo: saved.repo, commit: saved.commit, exclude: Array.isArray(saved.exclude) ? saved.exclude : [] };
+    source = savedSource(subject, dir);
   }
   const methodFile = path.join(HERE, '..', 'references', 'discover.md');
   if (!fs.existsSync(methodFile)) die(`missing ${methodFile}, the discover method that ships with the skill; reinstall or update the skill`);

@@ -615,6 +615,15 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
   fs.writeFileSync(path.join(legacy, 'source.json'), JSON.stringify({ repo: legacy, commit: spawnSync('git', ['-C', legacy, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim() }));
   for (const flag of ['--check', '--merge']) fails(discover('legacy', flag), 'overlaps the repository', `${flag} with an overlapping recorded source`);
   assert.deepEqual(['discover-report.json', 'dossier.json'].filter(f => fs.existsSync(path.join(legacy, f))), [], 'a refused --check or --merge wrote into the repository');
+  // A repository that moved to a sibling folder: --check names the move instead of a false overlap, and --repo with the
+  // new path is checked against the new path only.
+  const before = gitRepo(path.join(root, 'moving-a'), { 'a.ts': 'a\n' }), after = path.join(root, 'moving-b');
+  ok(discover('moving', '--repo', before), 'discover before the move');
+  fs.renameSync(before, after);
+  const moved = discover('moving', '--check');
+  fails(moved, 'no longer exists; if it moved, run .*discover moving --repo PATH', 'check after the repository moved');
+  assert.doesNotMatch(moved.stderr, /overlaps/);
+  ok(discover('moving', '--repo', after), 'discover --repo with the moved repository');
   assert.equal(fs.existsSync(path.join(subjectRepo, 'out')), false, 'discover wrote inside the repository');
   fails(discover('nosuch', '--check'), 'discover nosuch --repo PATH', 'check of an unknown subject');
   assert.equal(fs.existsSync(subjectFile('nosuch')), false, 'a refused check created the subject folder');

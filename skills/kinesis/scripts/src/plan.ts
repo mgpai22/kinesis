@@ -60,13 +60,16 @@ export function planRows(plan: PlanFile, sb: { chapters: RawChapter[] }, video =
   return { rows, orphans, outOfOrder };
 }
 
+// The sync command that works on this storyboard: --prune when it holds chapters the plan lacks.
+const syncCmd = (orphans: string[], cmd: Cmd) => orphans.length ? cmd('plan', 'sync', '--prune') : cmd('plan', 'sync');
+
 // Why the storyboard does not yet match the plan; empty when it does. Every hint is a command that runs as printed.
 export function planGate(plan: PlanFile, sb: { chapters: RawChapter[] }, cmd: Cmd, video = '') {
   const { rows, orphans, outOfOrder } = planRows(plan, sb, video), reasons: string[] = [];
   const of = (s: PlanStatus) => rows.filter(r => r.status === s).map(r => r.id);
   const nw = of('new'), todo = [...of('unwritten'), ...of('stale')];
   if (nw.length || orphans.length || outOfOrder) {
-    const sync = orphans.length ? cmd('plan', 'sync', '--prune') : cmd('plan', 'sync');
+    const sync = syncCmd(orphans, cmd);
     reasons.push(`storyboard chapters differ from plan.json (new: ${nw.join(', ') || '-'}; not in plan: ${orphans.join(', ') || '-'}${outOfOrder ? '; order differs' : ''}). `
       + `Run ${sync}${orphans.length ? ` (it moves ${orphans.join(', ')} to storyboard.removed.json; to keep one, add it to the plan instead)` : ''}.`);
   }
@@ -106,13 +109,13 @@ export function syncStoryboard(plan: PlanFile, sb: RawStoryboard, prune: boolean
 // title differs from the plan, since neither was written to the entry.
 export function stamp(plan: PlanFile, sb: RawStoryboard, ids: string[] | 'all', cmd: Cmd, video = '') {
   const want = ids === 'all' ? plan.chapters.map(e => e.id) : ids;
-  const problems: string[] = [];
+  const problems: string[] = [], sync = syncCmd(planRows(plan, sb).orphans, cmd);
   for (const id of want) {
     const e = plan.chapters.find(x => x.id === id), c = sb.chapters.find(x => x.id === id);
     if (!e) problems.push(`no plan chapter ${id}`);
-    else if (!c) problems.push(`no storyboard chapter ${id}; run ${cmd('plan', 'sync')} first`);
+    else if (!c) problems.push(`no storyboard chapter ${id}; run ${sync} first`);
     else if (isStub(c)) problems.push(`${id} still has its stub narration; write it first`);
-    else if (c.title !== e.title) problems.push(`${id}: storyboard title ${JSON.stringify(c.title)} differs from the plan's ${JSON.stringify(e.title)}; run ${cmd('plan', 'sync')} or fix the title`);
+    else if (c.title !== e.title) problems.push(`${id}: storyboard title ${JSON.stringify(c.title)} differs from the plan's ${JSON.stringify(e.title)}; run ${sync} or fix the title`);
   }
   if (problems.length) throw new Error(`nothing marked:\n${problems.join('\n')}`);
   for (const id of want) sb.chapters.find(x => x.id === id)!.plan = entryHash(plan.chapters.find(x => x.id === id)!, video);
@@ -173,6 +176,8 @@ if (import.meta.main) {
   assert.throws(() => syncStoryboard(plan, sb, false, cmd), /plan w sync --prune/);
   assert.deepEqual(syncStoryboard(plan, sb, true, cmd).removed.map(c => c.id), ['b']);
   assert.throws(() => syncStoryboard({ chapters: [] }, sb, true, cmd), /no chapters/);
+  // On a new video init's placeholder is not in the plan, so done names the sync that runs: with --prune.
+  assert.throws(() => stamp({ chapters: [{ id: 'z', title: 'Z', question: 'q', must: [], avoid: [] }] }, sb, ['z'], cmd), /no storyboard chapter z; run sh kinesis plan w sync --prune first/);
   assert.throws(() => syncStoryboard(plan, { ...sb, chapters: [...sb.chapters, { id: 'a', title: 'A', narration: 'z' }] }, true, cmd), /two chapters with id a/);
   plan.chapters[0]!.must.push('The stems endpoint');
   assert.deepEqual(unclaimed(plan, ['stems endpoint', 'polling the task', 'API']), ['polling the task', 'API']);

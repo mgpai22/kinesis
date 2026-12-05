@@ -868,8 +868,7 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   ok(discover('grow', '--repo', grow), 'discover the grown repository');
   const areas = read('areas.json') as { id: string; units: string[] }[];
   assert.ok(areas.length > 1 && areas.every(a => !a.id.startsWith('project-') && a.id !== 'project'), `an area took a project name: ${areas.map(a => a.id)}`);
-  // The first area carries the reader content; every other area only catalogs its units. The old part names no area.
-  fs.rmSync(file('parts', 'all.json'));
+  // The first area carries the reader content; every other area only catalogs its units. parts/all.json stays.
   const retag = (id: string) => JSON.parse(JSON.stringify(allPart).replaceAll('"all-', `"${id}-`).replaceAll('"area":"all"', `"area":"${id}"`));
   for (const [i, area] of areas.entries()) {
     const catalog = area.units.map(unit => ({ unit, what: 'w', skip: 'probe fixture' }));
@@ -878,6 +877,8 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   const merged = discover('grow', '--merge');
   ok(merged, 'merge after the split');
   assert.match(merged.stdout, /dropped .* reader entr[\s\S]*claim all-c1/);
+  assert.match(merged.stdout, /ignored 1 part file .*parts\/all\.json/);
+  assert.ok(fs.existsSync(file('parts', 'all.json')), 'the merge deleted the old part file');
   const claims = read('dossier.json').claims.map((c: { id: string }) => c.id);
   assert.ok(claims.includes('project-tools-overview') && !claims.some((id: string) => id.startsWith('all-')), `claims after the split: ${claims}`);
   ok(discover('grow', '--check'), 'check after the split');

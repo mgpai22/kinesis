@@ -298,10 +298,11 @@ function partProblems(part: unknown, area: Area): string[] {
 // and well formed (fences around the JSON are dropped), and the error names each failing part. Of the current
 // dossier.json, every claim, distinction and topic with area "project", the project weight rows and the questions are
 // kept; reader entries are replaced by the parts, and those of an area that no longer exists are dropped and listed.
+// Part files for areas no longer in areas.json, left by an earlier split, are ignored, kept on disk and listed in ignored.
 // Nothing is written here; the caller replaces dossier.json.
 // ponytail: a question is owned by no area, so one a rerun reader dropped stays; give questions ids if that matters.
 // partsJson is the same dossier without the kept entries: the readers' work alone, which the merge must check on its own.
-export function mergeParts(dir: string): { parts: number; kept: number; dropped: string[]; json: string; partsJson: string } {
+export function mergeParts(dir: string): { parts: number; kept: number; dropped: string[]; ignored: string[]; json: string; partsJson: string } {
   const reasons: string[] = [], areas = readAreas(dir, reasons);
   if (!areas) throw new Error(reasons.join(' '));
   const partsDir = path.join(dir, 'parts'), ids = areas.map(a => a.id);
@@ -309,9 +310,8 @@ export function mergeParts(dir: string): { parts: number; kept: number; dropped:
   const partsStat = fs.lstatSync(partsDir, { throwIfNoEntry: false });
   if (partsStat && (!partsStat.isDirectory() || partsStat.isSymbolicLink())) throw new Error(`${partsDir} is not a plain folder; replace it with one`);
   const names = partsStat ? fs.readdirSync(partsDir).filter(n => n.endsWith('.json')) : [];
-  const missing = ids.filter(id => !names.includes(`${id}.json`)), stray = names.filter(n => !ids.includes(n.slice(0, -5)));
+  const missing = ids.filter(id => !names.includes(`${id}.json`)), ignored = names.filter(n => !ids.includes(n.slice(0, -5))).map(n => `parts/${n}`).sort();
   if (missing.length) reasons.push(`no part for ${missing.map(id => `parts/${id}.json`).join(', ')}; run the reader for each`);
-  if (stray.length) reasons.push(`${stray.map(n => `parts/${n}`).join(', ')} names no area in areas.json; remove it`);
   const merged: Record<(typeof LISTS)[number], unknown[]> = { weight: [], claims: [], distinctions: [], topics: [], catalog: [], questions: [] };
   const summaries: string[] = [];
   for (const area of areas) {
@@ -360,7 +360,7 @@ export function mergeParts(dir: string): { parts: number; kept: number; dropped:
   if (reasons.length) throw new Error(reasons.join('\n'));
   const summary = nonempty(old.summary) ? old.summary : summaries.join('\n\n');
   const json = JSON.stringify({ subject, summary, ...merged }, null, 2);
-  return { parts: areas.length, kept: Object.values(kept).reduce((n, l) => n + l.length, 0), dropped, json, partsJson };
+  return { parts: areas.length, kept: Object.values(kept).reduce((n, l) => n + l.length, 0), dropped, ignored, json, partsJson };
 }
 
 // A regular file's bytes, else null: a link may point anywhere and a FIFO would block.
@@ -756,7 +756,10 @@ if (import.meta.main) {
     writePart('two.json', `\`\`\`json\n${JSON.stringify(part('two', 'README.md'))}\n\`\`\`\n`);
     fs.writeFileSync(path.join(subject, 'dossier.json'), JSON.stringify({ summary: 'S', claims: [{ id: 'project-c', area: PROJECT_AREA }, { id: 'one-old', area: 'one' }, { id: 'project-tools-overview', area: PROJECT_AREA }, { id: 'gone-x', area: 'gone' }], distinctions: [],
       topics: [{ id: 'project-t', area: PROJECT_AREA }, { id: 'one-old', area: 'one' }], weight: [{ area: PROJECT_AREA }, { area: 'lib' }], questions: ['one?', 'mine?'] }));
+    // A part for an area that no longer exists is ignored, listed and left on disk.
+    writePart('three.json', part('three', 'lib'));
     const result = mergeParts(subject), merged = JSON.parse(result.json) as Dossier;
+    assert.deepEqual([result.ignored, fs.existsSync(path.join(partsDir, 'three.json'))], [['parts/three.json'], true]);
     assert.deepEqual([merged.summary, merged.topics.map(t => t.id), merged.claims.map(c => c.id), merged.weight.length, merged.questions],
       ['S', ['one-t', 'two-t', 'project-t'], ['one-c', 'two-c', 'project-c', 'project-tools-overview'], 1, ['one?', 'two?', 'mine?']]);
     assert.deepEqual(result.dropped, ['claim gone-x (area "gone" is no area of areas.json)']);
@@ -764,8 +767,7 @@ if (import.meta.main) {
     assert.deepEqual(splitAreas([{ id: 'project/tools', kind: 'folder', files: 1, lines: 20000 }, { id: 'project', kind: 'folder', files: 1, lines: 20000 }]).map(a => a.id), ['project2-tools', 'project2']);
     writePart('one.json', '{"summary":');
     writePart('two.json', part('two', 'README.md', { claims: 5 }));
-    writePart('three.json', part('three', 'lib'));
-    assert.throws(() => mergeParts(subject), (e: Error) => /parts\/one\.json: /.test(e.message) && /parts\/two\.json: claims must be an array/.test(e.message) && /parts\/three\.json names no area/.test(e.message));
+    assert.throws(() => mergeParts(subject), (e: Error) => /parts\/one\.json: /.test(e.message) && /parts\/two\.json: claims must be an array/.test(e.message) && !/three/.test(e.message));
     fs.rmSync(path.join(partsDir, 'three.json'));
     writePart('one.json', part('one', 'README.md', { topics: [{ id: 'x-t', area: 'two' }] }));
     writePart('two.json', part('two', 'README.md'));

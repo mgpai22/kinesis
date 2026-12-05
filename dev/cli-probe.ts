@@ -530,6 +530,28 @@ if (process.platform !== 'win32') {
     assert.deepEqual(fs.readFileSync(f('scenes/alias.html')), starter, 'sync pruned a scene a kept chapter uses');
   }
 }
+// final voices and checks like tts: a cached take that fails its recheck is never published, and a linked
+// audio/<id> is refused before final reads a take through it. No Fish key and an empty HOME, so no Fish call is made.
+{
+  const env = { ...process.env, HOME: path.join(root, 'final-home'), USERPROFILE: path.join(root, 'final-home'), XDG_CACHE_HOME: process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache') };
+  delete env.FISH_API_KEY;
+  fs.mkdirSync(env.HOME!, { recursive: true });
+  const gated = (name: string) => {
+    const { work, sb } = project(name, [{ id: 'c1', narration: 'One two three.' }], { music: { enabled: false, volume: 0 } });
+    take(work, sb, 'c1', 'One two three.', []);
+    fs.writeFileSync(path.join(work, 'terms.json'), JSON.stringify({ narrationHash: narrationHash({ chapters: [{ id: 'c1', text: 'One two three.' }] } as Storyboard), terms: [], properNouns: [] }));
+    return work;
+  };
+  const bad = gated('final-check'), json = path.join(bad, 'audio', 'c1', GEN, 'take.json');
+  fs.writeFileSync(json, JSON.stringify({ ...JSON.parse(fs.readFileSync(json, 'utf8')), asr: [{ text: 'one', t: 0, end: 0.25 }] }));
+  assert.notEqual(run(['final', bad, '--keep', '--fps', '2'], { env }).status, 0, 'final published a take that fails its voice check');
+  assert.ok(fs.existsSync(path.join(bad, 'audio', 'c1.failed')), 'final did not record the failed recheck');
+  assert.deepEqual(fs.readdirSync(path.dirname(bad)).filter(f => f.endsWith('.mp4')), [], 'final published after a failed voice check');
+  const linked = gated('final-link'), outside = path.join(root, 'final-link', 'outside');
+  fs.renameSync(path.join(linked, 'audio', 'c1'), outside);
+  fs.symlinkSync(outside, path.join(linked, 'audio', 'c1'), dirLink);
+  fails(run(['final', linked, '--keep', '--fps', '2'], { env }), 'resolves outside', 'final with a linked audio/c1');
+}
 // final publishes nothing when a scene changes after its clip renders: the storyboard pass would show the new scene.
 {
   const { work } = project('final-scene', [{ id: 'c1', narration: '{pause}' }], { music: { enabled: false, volume: 0 } });

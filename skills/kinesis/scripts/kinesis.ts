@@ -1567,13 +1567,13 @@ function sceneInputs(work: string) {
 const FINAL_FLAGS = ['out', 'fps', 'keep', 'jobs', 'seg', 'force', 'model', 'voice'];
 async function cmdFinal(pos: string[], o: Options) {
   const bad = Object.keys(o).filter(k => !FINAL_FLAGS.includes(k));
-  if (bad.length) die(`final does not accept ${bad.map(k => '--' + k).join(', ')}: it always renders, audits and publishes every chapter`);
+  if (bad.length) die(`final does not accept ${bad.map(k => '--' + k).join(', ')}: it always voices, checks, renders and audits every chapter`);
   // One snapshot: the storyboard loaded here is the one gated, voiced, rendered and published, the gates read the
   // pinned bytes, and the files must still hold them before anything is published.
   const work = workDir(pos[1]), snap = inputsSnapshot(work, true), sb = loadSB(work);
   lint(sb);
   ttsGates(work, sb, false);
-  await voiceChapters(work, sb, { force: false, model: option(o, 'model'), voice: option(o, 'voice'), check: false }, log);
+  await voice(work, sb, o);
   const { prof, jobs, segSec } = renderOpts(o, 'final');
   const outDir = under(work, 'final');
   // Drop outputs of earlier runs, so everything published below comes from this run.

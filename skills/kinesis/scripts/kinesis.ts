@@ -351,11 +351,13 @@ const rootArgs = () => outputRoot ? ['--out', conceptRoot()] : [];
 const subjectFolder = (subject: string) => within(conceptRoot(), subjectDir(conceptRoot(), subject), `subject folder for ${subject}`);
 const discoverStart = (subject: string) => `Run ${cli('discover', subject, '--repo', 'PATH', ...rootArgs())}, give each prompt it prints to its own fresh-context subagent, `
   + `then run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}.`;
+// --exclude in a printed command: one word with = so no value can be read as another option.
+const excludeArgs = (exclude?: string[]) => exclude?.length ? [`--exclude=${exclude.join(',')}`] : [];
 const discoverFix = (subject: string, stale: boolean) => {
   if (!stale) return `Fix a reader's entries in its parts/<area>.json and run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}; fix project entries in dossier.json and run ${cli('discover', subject, '--check', ...rootArgs())}.`;
   const source = readJSON<Source>(path.join(subjectFolder(subject), 'source.json'));
   // The command reruns discover as it ran: the same origin or folder and the same --exclude prefixes.
-  const rerun = [...source?.origin ? ['--repo', source.origin, '--refresh'] : ['--repo', source?.repo ?? 'PATH'], ...source?.exclude?.length ? ['--exclude', source.exclude.join(',')] : []];
+  const rerun = [...source?.origin ? ['--repo', source.origin, '--refresh'] : ['--repo', source?.repo ?? 'PATH'], ...excludeArgs(source?.exclude)];
   return `Run ${cli('discover', subject, ...rerun, ...rootArgs())} to record the new commit, give each new prompt to its own fresh-context subagent, then run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}.`;
 };
 type Chosen = { kind: 'topic'; subject: string; dossier: Dossier; topic: Dossier['topics'][number] }
@@ -1011,14 +1013,18 @@ function keepApart(subjectDirPath: string, repo: string) {
 function savedSource(subject: string, dir: string): Source {
   const saved = readJSON<Partial<Source>>(path.join(dir, 'source.json'));
   if (typeof saved?.repo !== 'string' || typeof saved.commit !== 'string') die(`no repository recorded for ${subject}. ${discoverStart(subject)}`);
+  const repoArgs = typeof saved.origin === 'string' ? ['--repo', saved.origin] : ['--repo', 'PATH'];
+  // An older discover stored --exclude prefixes it no longer accepts: they would not read back the same, so rerun.
+  const exclude = saved.exclude ?? [];
+  let valid = Array.isArray(exclude) && exclude.every(x => typeof x === 'string');
+  try { valid &&= !exclude.length || JSON.stringify(excludeList(exclude.join(','))) === JSON.stringify(exclude); } catch { valid = false; }
+  if (!valid) die(`source.json for ${subject} holds --exclude prefixes discover no longer accepts; run ${cli('discover', subject, ...repoArgs, '--exclude=PREFIXES', ...rootArgs())} with path prefixes inside the repository`);
   if (!lexists(saved.repo)) {
     // The rerun keeps the saved --exclude prefixes; a cloned source reruns from its origin, which re-creates the clone.
-    const repoArgs = typeof saved.origin === 'string' ? ['--repo', saved.origin] : ['--repo', 'PATH'];
-    const exclude = Array.isArray(saved.exclude) && saved.exclude.length ? ['--exclude', saved.exclude.join(',')] : [];
-    die(`the repository recorded for ${subject}, ${saved.repo}, no longer exists; if it moved, run ${cli('discover', subject, ...repoArgs, ...exclude, ...rootArgs())}`);
+    die(`the repository recorded for ${subject}, ${saved.repo}, no longer exists; if it moved, run ${cli('discover', subject, ...repoArgs, ...excludeArgs(exclude), ...rootArgs())}`);
   }
   keepApart(dir, saved.repo);
-  return { repo: saved.repo, commit: saved.commit, exclude: Array.isArray(saved.exclude) ? saved.exclude : [], ...typeof saved.origin === 'string' ? { origin: saved.origin } : {} };
+  return { repo: saved.repo, commit: saved.commit, exclude, ...typeof saved.origin === 'string' ? { origin: saved.origin } : {} };
 }
 function cmdDiscover(pos: string[], o: Options) {
   const subject = subjectOf(pos[1]), dir = subjectFolder(subject), repoArg = option(o, 'repo');
@@ -1066,7 +1072,8 @@ function cmdDiscover(pos: string[], o: Options) {
     keepApart(dir, repo);
     if (repo !== canonical(given)) log(`using the repository root ${repo}; --exclude leaves parts of it out`);
     let exclude: string[] = [];
-    try { exclude = excludeList(option(o, 'exclude') ?? ''); } catch (e) { die(e instanceof Error ? e.message : String(e)); }
+    const rawExclude = option(o, 'exclude');
+    try { exclude = rawExclude === undefined ? [] : excludeList(rawExclude); } catch (e) { die(e instanceof Error ? e.message : String(e)); }
     source = { repo, commit, exclude, ...origin ? { origin } : {} };
     fs.mkdirSync(dir, { recursive: true });
     putFile(sourceFile, JSON.stringify(source, null, 2));

@@ -164,11 +164,21 @@ function lineCount(data: Buffer) {
   return n + (data.length && data.at(-1) !== 10 ? 1 : 0);
 }
 
-// --exclude prefixes as repository paths: "./src", "src/", "src//x" and "src\\x" name the folders src and src/x.
+// --exclude prefixes as repository paths: "./src", "src/", "src//x" and "src\\x" name the folders src and src/x. Each
+// item is trimmed, and must be a path inside the repository that does not start with -, so a printed --exclude=<value>
+// reads back as the same list.
 export function excludeList(raw: string): string[] {
-  return raw.split(',').map(x => path.posix.normalize(x.trim().replaceAll('\\', '/')).replace(/^(\.\/)+|\/+$/g, '')).filter(x => x && x !== '.').map(x => {
-    if (x === '..' || x.startsWith('../') || x.startsWith('/') || DRIVE.test(x)) throw new Error(`--exclude ${JSON.stringify(x)} must be a path inside the repository`);
-    return x;
+  if (!raw.trim()) throw new Error('--exclude needs path prefixes, for example --exclude=docs/old,src/gen');
+  return raw.split(',').map(item => {
+    const x = item.trim().replaceAll('\\', '/'), normal = path.posix.normalize(x).replace(/^(\.\/)+|\/+$/g, '');
+    const why = !x ? 'is empty'
+      : /[\u0000-\u001f\u007f]/.test(x) ? 'holds a control character'
+      : x.startsWith('/') || DRIVE.test(x) ? 'is an absolute path'
+      : x.split('/').includes('..') ? 'has a .. segment'
+      : !normal || normal === '.' ? 'names the whole repository'
+      : x.startsWith('-') || normal.startsWith('-') ? 'starts with -' : '';
+    if (why) throw new Error(`--exclude item ${JSON.stringify(item)} ${why}; give path prefixes inside the repository, for example --exclude=docs/old,src/gen`);
+    return normal;
   });
 }
 
@@ -725,8 +735,11 @@ if (import.meta.main) {
     // The work tree no longer matters: a dirty file and a FIFO in place of a tracked file change nothing and never block.
     put('src2/b.ts', 'changed\n'.repeat(9)); put('lib/c.ts', 'local edit\n'); put('new.ts', 'untracked\n');
     if (posix) { fs.rmSync(path.join(repo, 'tests', 'unit', 't.ts')); assert.ok(Bun.spawnSync(['mkfifo', path.join(repo, 'tests', 'unit', 't.ts')]).success); }
-    assert.deepEqual(excludeList(' ./src/ , src2//x\\y ,'), ['src', 'src2/x/y']);
-    assert.throws(() => excludeList('../up'), /inside the repository/);
+    assert.deepEqual(excludeList(' ./src/ , src2//x\\y ,src '), ['src', 'src2/x/y', 'src']);
+    for (const [bad, why] of [['', 'needs path prefixes'], ['  ', 'needs path prefixes'], ['a,,b', 'is empty'], ['--', 'starts with -'], ['./-x', 'starts with -'],
+      ['../up', 'has a \\.\\. segment'], ['a/../b', 'has a \\.\\. segment'], ['/abs', 'absolute path'], ['C:/x', 'absolute path'], ['a\u0007b', 'control character'], ['.', 'whole repository']]) {
+      assert.throws(() => excludeList(bad!), new RegExp(why!), `--exclude ${JSON.stringify(bad)}`);
+    }
     const units = inventory(repo, commit, excludeList('./src'));
     assert.deepEqual(units.map(u => [u.id, u.files, u.lines, u.unread ?? 0]), [[ROOT_UNIT, 2, 2, 0], ['big', 1, 0, 1], ['lib', 1, 2, 0], ['README.md', 1, 1, 0], ['src2', 1, 1, 0], ['tests/unit', 1, 1, 0]]);
     // Reads come in batches and stop at the budget: past 14 bytes every file is listed unread, binary or not.

@@ -637,7 +637,7 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
   assert.doesNotMatch(moved.stderr, /overlaps/);
   const recovery = moved.stderr.match(/run ((?:sh|&) .*discover moving --repo PATH .*)$/m)![1]!.replace(' PATH ', ` '${after}' `);
   ok(process.platform === 'win32' ? spawnSync('powershell.exe', ['-NoProfile', '-Command', recovery], { encoding: 'utf8' }) : spawnSync('sh', ['-c', recovery], { encoding: 'utf8' }), 'the printed recovery with the new path');
-  assert.deepEqual(JSON.parse(fs.readFileSync(subjectFile('moving', 'source.json'), 'utf8')), { ...recorded, repo: fs.realpathSync(after) });
+  assert.deepEqual(JSON.parse(fs.readFileSync(subjectFile('moving', 'source.json'), 'utf8')), { ...recorded, repo: canonical(after) });
   assert.equal(fs.existsSync(path.join(subjectRepo, 'out')), false, 'discover wrote inside the repository');
   fails(discover('nosuch', '--check'), 'discover nosuch --repo PATH', 'check of an unknown subject');
   assert.equal(fs.existsSync(subjectFile('nosuch')), false, 'a refused check created the subject folder');

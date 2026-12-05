@@ -952,10 +952,14 @@ function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: str
   if (!target) return { path: path.resolve(arg) };
   const { url, name } = target;
   const repos = path.resolve(process.env.KINESIS_REPOS || path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'kinesis', 'repos')), clone = path.join(repos, name);
+  // git splits GIT_CEILING_DIRECTORIES (the cache root's parent, below) at the path-list delimiter.
+  const split = (p: string) => path.dirname(p).includes(path.delimiter) && die(`KINESIS_REPOS path contains '${path.delimiter}'; set KINESIS_REPOS to a path without it`);
+  split(repos);
   try { fs.mkdirSync(repos, { recursive: true }); } catch (e) { die(`cannot create the clone cache ${repos}: ${e instanceof Error ? e.message : String(e)}`); }
   // Every git call here runs in the cache root and never looks above it for a repository, so the config the preflight
   // reads is the config the clone uses, wherever discover was started and wherever the cache lives.
   const root = canonical(repos);
+  split(root);
   const run = (...args: string[]) => {
     const r = git(args, { remote: true, root });
     if (!r.success) throw new Error(`git ${args.filter(a => a !== '--quiet').join(' ')} failed: ${r.stderr.toString().trim()}`);

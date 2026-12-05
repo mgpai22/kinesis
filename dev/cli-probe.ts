@@ -862,6 +862,12 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   assert.equal(spawnSync('git', ['-C', enclosing, 'config', 'remote.kinesis-source.url', otherUrl]).status, 0);
   ok(run(['discover', 'enclosed', '--repo', url, '--out', subjects], { cwd: enclosing, env: { ...env, KINESIS_REPOS: path.join(enclosing, 'cache') } }), 'a cache inside an unrelated repository');
   assert.equal(JSON.parse(fs.readFileSync(subjectFile('enclosed', 'source.json'), 'utf8')).origin, url);
+  // git splits GIT_CEILING_DIRECTORIES at ':', so a cache below a folder named with one is refused before any git call.
+  if (process.platform !== 'win32') {
+    const colon = path.join(root, 'a:b', 'cache');
+    fails(run(['discover', 'colon', '--repo', url, '--out', subjects], { env: { ...env, KINESIS_REPOS: colon } }), "KINESIS_REPOS path contains ':'; set KINESIS_REPOS to a path without it", 'a cache path with :');
+    assert.equal(fs.existsSync(path.join(root, 'a:b')), false, 'a refused cache path was created');
+  }
 }
 // final records the video in made.json when _subjects is a link to a folder inside the output root.
 {

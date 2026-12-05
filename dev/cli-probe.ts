@@ -610,6 +610,11 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
   const nested = gitRepo(subjectFile('outer', 'nested'), { 'b.ts': 'b\n' });
   fails(discover('outer', '--repo', nested), 'overlaps the repository', 'a repository inside the subject folder');
   assert.deepEqual(fs.readdirSync(subjectFile('outer')), ['nested'], 'discover wrote around a repository inside its subject folder');
+  // A source recorded by an older run that overlaps the subject folder stops --check and --merge before they write.
+  const legacy = gitRepo(subjectFile('legacy'), { 'a.ts': 'a\n' });
+  fs.writeFileSync(path.join(legacy, 'source.json'), JSON.stringify({ repo: legacy, commit: spawnSync('git', ['-C', legacy, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim() }));
+  for (const flag of ['--check', '--merge']) fails(discover('legacy', flag), 'overlaps the repository', `${flag} with an overlapping recorded source`);
+  assert.deepEqual(['discover-report.json', 'dossier.json'].filter(f => fs.existsSync(path.join(legacy, f))), [], 'a refused --check or --merge wrote into the repository');
   assert.equal(fs.existsSync(path.join(subjectRepo, 'out')), false, 'discover wrote inside the repository');
   fails(discover('nosuch', '--check'), 'discover nosuch --repo PATH', 'check of an unknown subject');
   assert.equal(fs.existsSync(subjectFile('nosuch')), false, 'a refused check created the subject folder');

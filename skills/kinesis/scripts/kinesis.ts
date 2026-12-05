@@ -998,6 +998,9 @@ function keepApart(subjectDirPath: string, repo: string) {
 function cmdDiscover(pos: string[], o: Options) {
   const subject = subjectOf(pos[1]), dir = subjectFolder(subject), repoArg = option(o, 'repo');
   if (repoArg === undefined && !lexists(path.join(dir, 'source.json'))) die(`no repository recorded for ${subject}. ${discoverStart(subject)}`);
+  // A repository recorded by an older run is checked too, before --merge or --check writes anything.
+  const recorded = readJSON<Partial<Source>>(path.join(dir, 'source.json'))?.repo;
+  if (typeof recorded === 'string') keepApart(dir, recorded);
   if (o.merge) {
     let merged;
     try { merged = mergeParts(dir); } catch (e) { die(`discover --merge refused; dossier.json is unchanged:\n${e instanceof Error ? e.message : String(e)}`); }

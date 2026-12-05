@@ -135,27 +135,30 @@ export function inventory(repo: string, commit: string, exclude: string[]): Unit
   return [...units.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
-// Splits the inventory by the tree into areas of at most AREA_MAX units: a folder too big for one reader splits by its
-// next path segment, and neighbouring small groups join until they reach AREA_MAX.
+// Splits the inventory by the tree into areas of at most AREA_MAX units and about AREA_LINES lines: a folder too big for
+// one reader splits by its next path segment, and small groups join the first area with room, so a few tiny folders
+// never cost a reader each. One unit larger than AREA_LINES gets an area of its own. A lone area is named "all";
+// "project" names the main agent's own entries, so no area takes it.
 const AREA_MAX = 25, AREA_LINES = 30000;
+export const PROJECT_AREA = 'project';
 export function splitAreas(units: Unit[]): Area[] {
   const lines = new Map(units.map(u => [u.id, u.lines]));
-  const fits = (ids: string[]) => ids.length <= AREA_MAX && ids.reduce((n, id) => n + (lines.get(id) ?? 0), 0) <= AREA_LINES;
+  const sum = (ids: string[]) => ids.reduce((n, id) => n + (lines.get(id) ?? 0), 0);
+  const fits = (ids: string[]) => ids.length <= AREA_MAX && sum(ids) <= AREA_LINES;
   const pack = (groups: string[][]) => {
-    const packed: string[][] = [];
+    const bins: { ids: string[]; lines: number }[] = [];
     for (const group of groups) {
-      const last = packed.at(-1);
-      if (last && fits([...last, ...group])) last.push(...group);
-      else packed.push([...group]);
+      const size = sum(group), bin = bins.find(b => b.ids.length + group.length <= AREA_MAX && b.lines + size <= AREA_LINES);
+      if (bin) { bin.ids.push(...group); bin.lines += size; } else bins.push({ ids: [...group], lines: size });
     }
-    return packed;
+    return bins.map(b => b.ids.sort((a, z) => a.localeCompare(z)));
   };
   const split = (ids: string[], depth: number): string[][] => {
     if (fits(ids)) return [ids];
     const groups = new Map<string, string[]>();
     for (const id of ids) {
-      const key = id.split('/').slice(0, depth + 1).join('/');
-      groups.set(key, [...(groups.get(key) ?? []), id]);
+      const key = id.split('/').slice(0, depth + 1).join('/'), group = groups.get(key);
+      if (group) group.push(id); else groups.set(key, [id]);
     }
     if (groups.size === 1 || ids.every(id => id.split('/').length <= depth + 1)) {
       return groups.size === 1 && ids.some(id => id.split('/').length > depth + 1) ? split(ids, depth + 1) : pack(ids.map(id => [id]));
@@ -163,7 +166,8 @@ export function splitAreas(units: Unit[]): Area[] {
     return [...groups.values()].flatMap(g => split(g, depth + 1));
   };
   const joined = pack(split(units.map(u => u.id), 0));
-  const used = new Set<string>();
+  if (joined.length === 1) return [{ id: 'all', units: joined[0]! }];
+  const used = new Set(['all', PROJECT_AREA]);
   return joined.map(ids => {
     const first = (ids[0] ?? '').split('/'), last = (ids.at(-1) ?? '').split('/'), common: string[] = [];
     for (let i = 0; i < first.length && ids.every(id => id.split('/')[i] === first[i]); i++) common.push(first[i] ?? '');
@@ -542,6 +546,10 @@ if (import.meta.main) {
     assert.throws(() => excludeList('../up'), /inside the repository/);
     const units = inventory(repo, commit, excludeList('./src'));
     assert.deepEqual(units.map(u => [u.id, u.files, u.lines]), [[ROOT_UNIT, 1, 1], ['README.md', 1, 1], ['src2', 1, 1], ['tests/unit', 1, 1]]);
+    // Areas: a lone area is "all"; a small group joins the first area with room, not only its neighbour.
+    const unit = (id: string, lines: number): Unit => ({ id, kind: 'folder', files: 1, lines });
+    assert.deepEqual(splitAreas(units).map(a => a.id), ['all']);
+    assert.deepEqual(splitAreas([unit('a/x', 15000), unit('b/y', 20000), unit('c/z', 15000)]).map(a => [a.id, a.units]), [['a-to-c', ['a/x', 'c/z']], ['b-y', ['b/y']]]);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   console.log('dossier ok');
 }

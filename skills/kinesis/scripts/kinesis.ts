@@ -19,7 +19,7 @@ import { checkIntake, profileHash, questionHash, stagePrompt, FILES as INTAKE, t
 import { entryBrief, fromStoryboard, insertAt, planGate, planRows, stamp, syncStoryboard, unclaimed, validatePlan,
   type PlanEntry, type PlanFile, type RawChapter, type RawStoryboard, type Where } from './src/plan.ts';
 import { DEVICE, idProblem } from './src/ids.ts';
-import { areaPrompt, checkDossier, credentialHelpers, DOSSIER_INPUTS, excludeList, git, splitAreas, inventory, mergeParts, originOf, plural, regularBytes, repoCommit, repoRoot, subjectDir, subjectInputs,
+import { areaPrompt, checkDossier, DOSSIER_INPUTS, excludeList, git, splitAreas, inventory, mergeParts, originOf, plural, regularBytes, repoCommit, repoRoot, subjectDir, subjectInputs,
   type Cite, type Dossier, type DossierResult, type Source } from './src/dossier.ts';
 import { AUDIENCES, checkSeries, DIGEST_ID, formatSeries, readAudience, SERIES_INPUTS, SERIES_REQUEST, seriesPrompt, type Audience, type Merge, type Series, type SeriesResult, type Video } from './src/series.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
@@ -938,20 +938,24 @@ function cmdSeries(pos: string[], o: Options) {
 }
 // --repo names a folder, a git URL, or GitHub's owner/repo. A URL or owner/repo is cloned once into the repos cache,
 // outside any workspace, under a name that holds a hash of the whole origin, and reused as it is; --refresh fetches the
-// remote HEAD and checks it out. Before reuse, the clone must be a plain folder inside the cache whose origin is this
-// URL. Nothing else changes the clone. A folder that exists always wins over owner/repo.
+// remote HEAD and checks it out. git uses the user's own config (credential helpers, url.*.insteadOf), but before reuse
+// the clone must be a plain folder inside the cache whose recorded origin is exactly the URL discover was given.
+// Nothing else changes the clone. A folder that exists always wins over owner/repo.
 function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: string } {
   let target: { url: string; name: string } | null = null;
   try { target = lexists(path.resolve(arg)) ? null : originOf(arg); } catch (e) { die(`--repo: ${e instanceof Error ? e.message : String(e)}`); }
   if (!target) return { path: path.resolve(arg) };
   const { url, name } = target;
   const repos = process.env.KINESIS_REPOS || path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'kinesis', 'repos'), clone = path.join(repos, name);
-  // Isolated from global config, but with the user's credential helpers, so a private https origin still authenticates.
-  const helpers = credentialHelpers(url);
   const run = (...args: string[]) => {
-    const r = git(args, { isolated: true, config: helpers });
+    const r = git(args, { remote: true });
     if (!r.success) throw new Error(`git ${args.filter(a => a !== '--quiet').join(' ')} failed: ${r.stderr.toString().trim()}`);
     return r.stdout.toString().trim();
+  };
+  // The origin as the clone stored it: remote get-url would apply insteadOf rewrites and report the rewritten URL.
+  const sameOrigin = () => {
+    const got = run('-C', clone, 'config', '--get', 'remote.origin.url');
+    if (got !== url) throw new Error(`${clone} is a clone of ${got}, not ${url}; remove it and rerun`);
   };
   try {
     if (!lexists(clone)) {
@@ -960,12 +964,12 @@ function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: str
       fs.mkdirSync(repos, { recursive: true });
       log(`cloning ${url} into ${clone}`);
       try { run('clone', '--quiet', '--', url, tmp); fs.renameSync(tmp, clone); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+      sameOrigin();
       return { path: clone, origin: url };
     }
     const st = fs.lstatSync(clone);
     if (!st.isDirectory() || st.isSymbolicLink() || !inside(canonical(repos), canonical(clone))) throw new Error(`${clone} is not a plain folder inside ${repos}; remove it and rerun`);
-    const got = run('-C', clone, 'remote', 'get-url', 'origin');
-    if (got !== url) throw new Error(`${clone} is a clone of ${got}, not ${url}; remove it and rerun`);
+    sameOrigin();
     if (refresh) {
       log(`fetching ${url} into ${clone}`);
       run('-C', clone, 'fetch', '--quiet', '--', url, 'HEAD');

@@ -788,8 +788,8 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   assert.equal(JSON.parse(fs.readFileSync(subjectFile('other', 'source.json'), 'utf8')).commit, otherHead);
   assert.equal(spawnSync('git', ['-C', path.join(repos, otherClone), 'remote', 'set-url', 'origin', url]).status, 0);
   fails(run(['discover', 'other', '--repo', otherUrl, '--out', subjects], { env }), 'is a clone of', 'a cached clone of another origin');
-  // A URL with credentials is refused without echoing or saving them, and a global url.*.insteadOf cannot rewrite an
-  // origin into another repository.
+  // A URL with credentials is refused without echoing or saving them. The user's own url.*.insteadOf applies, as in their
+  // shell, while the clone still records and checks the URL discover was given.
   const cred = run(['discover', 'cred', '--repo', 'https://user:tok3n@example.invalid/a/b.git', '--out', subjects], { env });
   fails(cred, 'carries credentials', 'a URL with credentials');
   assert.doesNotMatch(cred.stdout + cred.stderr, /tok3n/);
@@ -798,11 +798,12 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   assert.doesNotMatch(query.stdout + query.stderr, /tok3n/);
   assert.equal(fs.existsSync(subjectFile('query')), false, 'a refused URL created its subject folder');
   assert.equal(fs.existsSync(subjectFile('cred')), false, 'a refused URL created its subject folder');
-  const rewriteHome = path.join(root, 'rewrite-home');
-  fs.mkdirSync(rewriteHome);
-  fs.writeFileSync(path.join(rewriteHome, '.gitconfig'), `[url "${pathToFileURL(path.join(root, 'remote')).href}/"]\n\tinsteadOf = file:///nowhere/\n`);
-  const rewriteEnv = { ...env, HOME: rewriteHome, USERPROFILE: rewriteHome, XDG_CACHE_HOME: process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache') };
-  fails(run(['discover', 'rewritten', '--repo', 'file:///nowhere/Probe.git', '--out', subjects], { env: rewriteEnv }), 'git clone .*failed', 'a clone through a global insteadOf rewrite');
+  const rewriteConfig = path.join(root, 'rewrite.gitconfig');
+  fs.writeFileSync(rewriteConfig, `[url "${pathToFileURL(path.join(root, 'remote')).href}/"]\n\tinsteadOf = file:///nowhere/\n`);
+  const rewriteEnv = { ...env, GIT_CONFIG_GLOBAL: rewriteConfig };
+  ok(run(['discover', 'rewritten', '--repo', 'file:///nowhere/Probe.git', '--out', subjects], { env: rewriteEnv }), 'a clone through the user\'s insteadOf rewrite');
+  assert.equal(JSON.parse(fs.readFileSync(subjectFile('rewritten', 'source.json'), 'utf8')).origin, 'file:///nowhere/Probe.git');
+  ok(run(['discover', 'rewritten', '--repo', 'file:///nowhere/Probe.git', '--out', subjects], { env: rewriteEnv }), 'reuse of a clone made through a rewrite');
 }
 // final records the video in made.json when _subjects is a link to a folder inside the output root.
 {

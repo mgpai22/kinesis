@@ -53,40 +53,15 @@ export function subjectDir(root: string, subject: string): string {
   return path.join(root, '_subjects', subject);
 }
 
-// Every git call allows only the https, ssh, git and file transports, reads no system config and never prompts for a
-// password. isolated (clone, fetch, checkout and the origin check) also reads no global config, so url.*.insteadOf
-// cannot rewrite the origin, and runs no hooks; config adds -c settings, such as the user's credential helpers.
+// Every git call reads the user's own config, so credential helpers and url.*.insteadOf work as in their shell, but only
+// the https, ssh, git and file transports run (never ext:: or plain http), and git never prompts for a password.
+// GIT_ALLOW_PROTOCOL sets the allowlist: unlike -c protocol.allow=never, it overrides a protocol.<name>.allow in any
+// config file. remote (clone, fetch, checkout) also runs no hooks, set with -c, which outranks every config file.
 const NULL_DEVICE = process.platform === 'win32' ? 'NUL' : '/dev/null';
-const TRANSPORTS = ['protocol.allow=never', 'protocol.https.allow=always', 'protocol.ssh.allow=always', 'protocol.git.allow=always', 'protocol.file.allow=always'];
-export function git(args: string[], opts: { isolated?: boolean; stdin?: Buffer; config?: string[] } = {}) {
-  const config = [...TRANSPORTS, ...opts.isolated ? [`core.hooksPath=${NULL_DEVICE}`] : [], ...opts.config ?? []].flatMap(c => ['-c', c]);
-  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', ...opts.isolated ? { GIT_CONFIG_GLOBAL: NULL_DEVICE } : {} };
-  return Bun.spawnSync(['git', ...config, ...args], { stdin: opts.stdin ?? 'ignore', stdout: 'pipe', stderr: 'pipe', env });
-}
-
-// The user's credential helpers for an https origin, as -c settings for an isolated clone or fetch: credential.helper
-// and the credential.<url>.helper entries for its host, from the system config (unless GIT_CONFIG_NOSYSTEM is set) and
-// the global config, in config order. An empty value stays in the list, since in git it clears every helper before it.
-// A repository's own config is never read, so the folder discover runs in cannot add a helper.
-export function credentialHelpers(url: string, env: Record<string, string | undefined> = process.env): string[] {
-  if (!/^https:\/\//i.test(url)) return [];
-  const host = new URL(url).hostname.toLowerCase(), out: string[] = [];
-  for (const scope of [...env.GIT_CONFIG_NOSYSTEM ? [] : ['--system'], '--global']) {
-    // -z gives one record per entry, "key\nvalue\0", so empty values and values with spaces come through as written.
-    const r = Bun.spawnSync(['git', 'config', scope, '--includes', '-z', '--get-regexp', '^credential\\.(.+\\.)?helper$'], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', env });
-    if (!r.success) continue;
-    for (const entry of r.stdout.toString().split('\0').slice(0, -1)) {
-      const nl = entry.indexOf('\n'), key = nl < 0 ? entry : entry.slice(0, nl), value = nl < 0 ? '' : entry.slice(nl + 1);
-      if (key !== 'credential.helper') {
-        const pattern = key.slice('credential.'.length, -'.helper'.length);
-        let patternHost = '';
-        try { patternHost = new URL(pattern.includes('://') ? pattern : `https://${pattern}`).hostname.toLowerCase(); } catch { continue; }
-        if (patternHost !== host) continue;
-      }
-      out.push(`${key}=${value}`);
-    }
-  }
-  return out;
+export function git(args: string[], opts: { remote?: boolean; stdin?: Buffer } = {}) {
+  const config = opts.remote ? ['-c', `core.hooksPath=${NULL_DEVICE}`] : [];
+  return Bun.spawnSync(['git', ...config, ...args], { stdin: opts.stdin ?? 'ignore', stdout: 'pipe', stderr: 'pipe',
+    env: { ...process.env, GIT_ALLOW_PROTOCOL: 'https:ssh:git:file', GIT_TERMINAL_PROMPT: '0' } });
 }
 
 export function repoCommit(repo: string): string | null {
@@ -119,7 +94,7 @@ export function originOf(arg: string): { url: string; name: string } | null {
     let u: URL;
     try { u = new URL(arg); } catch { throw new Error('the value is not a valid URL'); }
     // A password, or any user name over https (a token), is a credential: refused, and never logged or saved.
-    if (u.password || (/^https?:$/.test(u.protocol) && u.username)) throw new Error('the URL carries credentials; use a URL without them, and the clone asks your git credential helpers (credential.helper) instead');
+    if (u.password || (/^https?:$/.test(u.protocol) && u.username)) throw new Error('the URL carries credentials; use a URL without them, and git uses your own credential setup, as it does in your shell');
     url = u.href.replace(/\/+$/, '');
     host = u.hostname || 'local';
     repoPath = decodeURIComponent(u.pathname);
@@ -795,32 +770,20 @@ if (import.meta.main) {
     for (const bad of ['https://h.example/a/b.git?token=s3cret', 'https://h.example/a/b.git#s3cret', 'git@h.example:a/b.git?s3cret']) {
       assert.throws(() => originOf(bad), (e: Error) => /query string or fragment/.test(e.message) && !e.message.includes('s3cret'));
     }
-    // The user's credential helpers reach an isolated git: the global helper and the one for this host, never another
-    // host's; git credential fill then gets its answer from the helper with no terminal prompt.
-    const home = path.join(tmp, 'home'), helper = '!f() { echo username=probe-user; echo password=probe-pass; }; f';
-    fs.mkdirSync(home);
-    fs.writeFileSync(path.join(home, '.gitconfig'), `[credential]\n\thelper = "${helper}"\n[credential "https://example.com"]\n\thelper = example-only\n[credential "https://other.org"]\n\thelper = other-only\n`);
-    const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: path.join(home, 'xdg'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: undefined };
-    const helpers = credentialHelpers('https://example.com/a/b.git', env);
-    assert.deepEqual(helpers, [`credential.helper=${helper}`, 'credential.https://example.com.helper=example-only']);
-    const fill = git(['credential', 'fill'], { isolated: true, config: helpers, stdin: Buffer.from('protocol=https\nhost=example.com\npath=a/b.git\n\n') });
-    assert.match(fill.stdout.toString(), /username=probe-user/, fill.stderr.toString());
-    assert.deepEqual(credentialHelpers('file:///a/b.git', env), []);
-    // An empty credential.helper clears the helpers before it, as in git: the system helper is cleared by the global
-    // config, so the isolated git asks only the wanted helper and never gives the cleared one a get or a store.
-    const log = path.join(tmp, 'cleared.log').replaceAll('\\', '/'), system = path.join(tmp, 'system.gitconfig'), resetHome = path.join(tmp, 'reset-home');
-    const cleared = `!f() { echo cleared-$1 >> ${log}; }; f`, wanted = '!f() { test $1 = get && echo username=from-wanted && echo password=p; }; f';
-    fs.mkdirSync(resetHome);
-    fs.writeFileSync(system, `[credential]\n\thelper = "${cleared}"\n`);
-    fs.writeFileSync(path.join(resetHome, '.gitconfig'), `[credential]\n\thelper =\n\thelper = "${wanted}"\n`);
-    const resetEnv = { ...process.env, HOME: resetHome, USERPROFILE: resetHome, XDG_CONFIG_HOME: path.join(resetHome, 'xdg'), GIT_CONFIG_SYSTEM: system, GIT_CONFIG_NOSYSTEM: undefined, GIT_CONFIG_GLOBAL: undefined };
-    const resets = credentialHelpers('https://example.com/a/b.git', resetEnv);
-    assert.deepEqual(resets, [`credential.helper=${cleared}`, 'credential.helper=', `credential.helper=${wanted}`]);
-    const ask = Buffer.from('protocol=https\nhost=example.com\npath=a/b.git\n\n');
-    const got = git(['credential', 'fill'], { isolated: true, config: resets, stdin: ask });
-    assert.match(got.stdout.toString(), /username=from-wanted/, got.stderr.toString());
-    git(['credential', 'approve'], { isolated: true, config: resets, stdin: Buffer.from('protocol=https\nhost=example.com\npath=a/b.git\nusername=from-wanted\npassword=p\n\n') });
-    assert.equal(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '', '', 'a cleared helper ran');
+    // git reads the user's config, so their credential helper answers; but the transport allowlist on the command line
+    // still refuses ext:: and plain http when that config allows every protocol.
+    const marker = path.join(tmp, 'ext-ran').replaceAll('\\', '/'), userConfig = path.join(tmp, 'user.gitconfig'), saved = process.env.GIT_CONFIG_GLOBAL;
+    fs.writeFileSync(userConfig, `[protocol]\n\tallow = always\n[protocol "ext"]\n\tallow = always\n[protocol "http"]\n\tallow = always\n[credential]\n\thelper = "!f() { echo username=from-user-config; echo password=p; }; f"\n`);
+    process.env.GIT_CONFIG_GLOBAL = userConfig;
+    try {
+      const fill = git(['credential', 'fill'], { remote: true, stdin: Buffer.from('protocol=https\nhost=example.com\n\n') });
+      assert.match(fill.stdout.toString(), /username=from-user-config/, fill.stderr.toString());
+      const ext = git(['ls-remote', `ext::sh -c touch% ${marker}`], { remote: true });
+      assert.ok(!ext.success && /transport 'ext' not allowed/.test(ext.stderr.toString()), ext.stderr.toString());
+      assert.equal(fs.existsSync(marker), false, 'an ext:: transport ran');
+      const http = git(['ls-remote', 'http://127.0.0.1:9/x.git'], { remote: true });
+      assert.ok(!http.success && /transport 'http' not allowed/.test(http.stderr.toString()), http.stderr.toString());
+    } finally { if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = saved; }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   console.log('dossier ok');
 }

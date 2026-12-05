@@ -440,5 +440,34 @@ for (const enabled of [false, true]) {
   assert.deepEqual(JSON.parse(fs.readFileSync(sbf, 'utf8')).chapters.map((c: { id: string }) => c.id), ['01', '02']);
   assert.match(cli('plan', noIds).stdout, /storyboard matches plan/);
 }
+// A failed plan sync changes nothing: here scenes/ is a file, so the stub scene cannot be staged. A prune never deletes
+// a scene that a kept chapter uses through a link.
+{
+  const work = path.join(root, 'sync-fail', 'work'), f = (n: string) => path.join(work, n);
+  ok(cli('init', work), 'init sync-fail');
+  ok(cli('plan', work, 'add', 'c1', '--title', 'C1', '--question', 'Q'), 'plan add');
+  const starter = fs.readFileSync(f('scenes/01-hook.html'));
+  fs.rmSync(f('scenes'), { recursive: true });
+  fs.writeFileSync(f('scenes'), 'not a folder');
+  const bytes = () => ['plan.json', 'storyboard.json', 'scenes'].map(n => fs.readFileSync(f(n), 'utf8')).join('\0') + fs.existsSync(f('storyboard.removed.json'));
+  const before = bytes();
+  fails(cli('plan', work, 'sync', '--prune'), 'Nothing was changed', 'sync with scenes/ a file');
+  assert.equal(bytes(), before, 'a failed sync changed files');
+  fs.rmSync(f('scenes'));
+  fs.mkdirSync(f('scenes'));
+  fs.writeFileSync(f('scenes/01-hook.html'), starter);
+  let linked = true;
+  try { fs.symlinkSync('01-hook.html', f('scenes/alias.html')); } catch (e) {
+    if (process.platform !== 'win32' || (e as NodeJS.ErrnoException).code !== 'EPERM') throw e;
+    linked = false;
+  }
+  if (linked) {
+    const sb = JSON.parse(fs.readFileSync(f('storyboard.json'), 'utf8'));
+    sb.chapters.push({ id: 'c1', title: 'C1', scene: 'scenes/alias.html', narration: 'One two.' });
+    fs.writeFileSync(f('storyboard.json'), JSON.stringify(sb));
+    ok(cli('plan', work, 'sync', '--prune'), 'sync with a linked scene');
+    assert.deepEqual(fs.readFileSync(f('scenes/alias.html')), starter, 'sync pruned a scene a kept chapter uses');
+  }
+}
 fs.rmSync(root, { recursive: true, force: true });
 console.log('cli-probe ok');

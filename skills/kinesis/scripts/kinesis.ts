@@ -590,28 +590,49 @@ function planEdit(work: string, act: string, id: string | undefined, pos: string
     const p = loadPlan(work)!, e = entry(p); p.chapters = p.chapters.filter(x => x !== e); save(p);
   } else if (act === 'sync') {
     const p = loadPlan(work)!, r = tryDo(() => syncStoryboard(p, raw, !!o.prune, cmd));
-    // Everything is checked before the first write: the new storyboard, and the archive it appends to.
+    // Everything is checked before the first write: the new storyboard (every scene path and its resolved target), the
+    // archive it appends to, and the scenes to prune. Then the missing scenes are staged, and the JSON goes last.
     checkSB(work, r.sb);
-    const rf = 'storyboard.removed.json';
-    let archive: unknown[] = [];
+    const rf = under(work, 'storyboard.removed.json'), unchanged = 'Fix or move it, then rerun sync; nothing was changed.';
+    let archive: { old?: Buffer; next: string } | undefined;
     if (r.removed.length) {
-      const got = readWork(work, rf);
-      if (got.error) die(`${got.f}: ${got.error}. Fix or move it, then rerun sync; nothing was changed.`);
-      if (!got.missing) { if (!Array.isArray(got.data)) die(`${got.f} must hold a JSON array. Fix or move it, then rerun sync; nothing was changed.`); archive = got.data; }
-      putFile(under(work, rf), JSON.stringify([...archive, ...r.removed], null, 2));
-      log(`removed ${r.removed.map(c => c.id).join(', ')} -> ${rf}`);
+      const got = readWork(work, 'storyboard.removed.json');
+      if (got.error) die(`${got.f}: ${got.error}. ${unchanged}`);
+      if (!got.missing && !Array.isArray(got.data)) die(`${got.f} must hold a JSON array. ${unchanged}`);
+      archive = { old: got.missing ? undefined : fs.readFileSync(rf), next: JSON.stringify([...(got.data as unknown[] | undefined) ?? [], ...r.removed], null, 2) };
     }
-    putFile(sbf, JSON.stringify(r.sb, null, 2));
-    // A removed chapter's scene goes too while it is still the untouched starter scene and no kept chapter uses it.
-    const kept = new Set(r.sb.chapters.map(c => path.resolve(work, c.scene || `scenes/${c.id}.html`)));
-    for (const c of r.removed) {
-      const ch = { ...c, scene: c.scene || `scenes/${c.id}.html`, text: '' } as Chapter, f = scenePath(work, ch);
+    const sceneOf = (c: RawChapter) => scenePath(work, { ...c, scene: c.scene || `scenes/${c.id}.html`, text: '' } as Chapter);
+    const real = (f: string) => { try { return fs.realpathSync(f); } catch { return path.resolve(f); } };
+    const keptScenes = r.sb.chapters.map(sceneOf), kept = new Set(keptScenes.map(real));
+    // A removed chapter's scene goes too while it is still the untouched starter scene and no kept chapter uses it,
+    // by its own path or through a link.
+    const prune = r.removed.map(c => ({ c, f: sceneOf(c) })).filter(({ c, f }) => {
+      if (kept.has(real(f)) || !lexists(f) || !fs.statSync(f).isFile()) return false;
       const n = raw.chapters.findIndex(x => x.id === c.id) + 1;
-      if (!kept.has(f) && fs.existsSync(f) && fs.readFileSync(f, 'utf8') === sceneTemplate(raw.style ?? '3blue', ch, n)) {
-        fs.rmSync(f, { force: true }); log(`deleted the unused starter scene ${path.relative(work, f)}`);
+      return fs.readFileSync(f, 'utf8') === sceneTemplate(raw.style ?? '3blue', { ...c, text: '' } as Chapter, n);
+    }).map(x => x.f);
+    const created: string[] = [];
+    const undo = () => { for (const f of created.reverse()) fs.rmSync(f, { recursive: true, force: true }); };
+    try {
+      r.sb.chapters.forEach((c, i) => {
+        const f = keptScenes[i]!;
+        if (lexists(f)) return;
+        const dir = fs.mkdirSync(path.dirname(f), { recursive: true });
+        if (dir) created.push(dir);
+        putFile(f, sceneTemplate(raw.style ?? '3blue', { ...c, text: '' } as Chapter, i + 1)); created.push(f);
+      });
+      if (archive) putFile(rf, archive.next);
+      try { putFile(sbf, JSON.stringify(r.sb, null, 2)); } catch (e) {
+        if (archive) { if (archive.old) putFile(rf, archive.old); else fs.rmSync(rf, { force: true }); }
+        throw e;
       }
+    } catch (e) { undo(); die(`sync failed: ${e instanceof Error ? e.message : String(e)}. Nothing was changed.`); }
+    for (const f of created) if (fs.statSync(f).isFile()) log('created', path.relative(work, f));
+    if (r.removed.length) log(`removed ${r.removed.map(c => c.id).join(', ')} -> storyboard.removed.json`);
+    for (const f of prune) {
+      try { fs.rmSync(f, { force: true }); log(`deleted the unused starter scene ${path.relative(work, f)}`); } catch (e) { log(`could not delete the unused starter scene ${path.relative(work, f)}: ${(e as Error).message}`); }
     }
-    if (r.added.length) { log(`added stub chapters ${r.added.join(', ')}; write them, then run ${cli('plan', work, 'done', r.added.join(','))}`); cmdScaffold(['scaffold', work]); }
+    if (r.added.length) log(`added stub chapters ${r.added.join(', ')}; write them, then run ${cli('plan', work, 'done', r.added.join(','))}`);
   } else if (act === 'done') {
     const p = loadPlan(work)!;
     if (!id) die(`usage: ${cli('plan', work, 'done', '<id[,id…]>')} or ${cli('plan', work, 'done', 'all')}`);

@@ -375,6 +375,9 @@ for (const enabled of [false, true]) {
   ok(cli('plan', work, 'add', 'c2', '--title', 'Polling', '--question', 'When is it done?', '--first'), 'plan add c2');
   fails(cli('plan', work, 'move', 'c2'), 'exactly one', 'move without a selector');
   fails(cli('plan', work, 'move', 'c2', '--after', 'c1', '--first'), 'exactly one', 'move with two selectors');
+  const planBefore = read('plan.json');
+  fails(cli('plan', work, 'move', 'c2', '--after='), '--after needs a chapter id', 'move with an empty selector');
+  assert.equal(read('plan.json'), planBefore, 'a refused move changed plan.json');
   ok(cli('plan', work, 'move', 'c2', '--after', 'c1'), 'move');
   // Switches take no value.
   fails(cli('plan', work, 'sync', '--prune=false'), 'is a switch', '--prune=false');

@@ -80,9 +80,10 @@ export function planGate(plan: PlanFile, sb: { chapters: RawChapter[] }, cmd: Cm
 
 export function insertAt(plan: PlanFile, e: PlanEntry, where: Where) {
   if ([where.after, where.before, where.first].filter(x => x !== undefined && x !== false).length > 1) throw new Error('give at most one of --after, --before, --first');
+  if (where.after === '' || where.before === '') throw new Error(`--${where.after === '' ? 'after' : 'before'} needs a chapter id`);
   if (plan.chapters.some(x => x.id === e.id)) throw new Error(`plan already has ${e.id}`);
   const idx = (id: string) => { const i = plan.chapters.findIndex(x => x.id === id); if (i < 0) throw new Error(`no plan chapter ${id}`); return i; };
-  const at = where.first ? 0 : where.after ? idx(where.after) + 1 : where.before ? idx(where.before) : plan.chapters.length;
+  const at = where.first ? 0 : where.after !== undefined ? idx(where.after) + 1 : where.before !== undefined ? idx(where.before) : plan.chapters.length;
   plan.chapters.splice(at, 0, e);
 }
 
@@ -157,6 +158,7 @@ if (import.meta.main) {
   assert.match(planGate(plan, sb, cmd).join(' '), /: b\./);
   insertAt(plan, { id: 'c', title: 'C', question: 'why?', must: ['poll the task'], avoid: [] }, { after: 'a' });
   assert.throws(() => insertAt(plan, { id: 'd', title: 'D', question: 'q', must: [], avoid: [] }, { after: 'a', first: true }), /at most one/);
+  assert.throws(() => insertAt(plan, { id: 'd', title: 'D', question: 'q', must: [], avoid: [] }, { after: '' }), /--after needs a chapter id/);
   assert.match(planGate(plan, sb, cmd).join(' '), /new: c.*Run sh kinesis plan w sync\./);
   const before = JSON.stringify(sb), r = syncStoryboard(plan, sb, false, cmd);
   assert.equal(JSON.stringify(sb), before, 'sync must not change its input');

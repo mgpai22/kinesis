@@ -651,6 +651,15 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   fails(discover('sub', '--merge'), 'claim all-bare\\.text', 'a merge with an incomplete claim');
   assert.equal(fs.readFileSync(dossier, 'utf8'), passing, 'a refused merge replaced a passing dossier');
   writePart(allPart);
+  // A project claim whose cite no longer verifies does not block a valid merge: the draft is written with it, the merge
+  // names it, and --check keeps failing until it is fixed.
+  fs.writeFileSync(dossier, JSON.stringify({ ...JSON.parse(passing), claims: [...JSON.parse(passing).claims, { ...claim('project-c', 1, 'gone'), id: 'project-c' }] }));
+  const draft = discover('sub', '--merge');
+  ok(draft, 'a merge beside a stale project cite');
+  assert.match(draft.stdout, /project entries to fix[\s\S]*claim project-c\.code\.quote "gone"/);
+  assert.ok(JSON.parse(fs.readFileSync(dossier, 'utf8')).claims.some((c: { id: string }) => c.id === 'project-c'), 'the merge dropped the stale project claim');
+  fails(discover('sub', '--check'), 'claim project-c\\.code\\.quote', 'check with a stale project cite');
+  fs.writeFileSync(dossier, passing);
   const partsDir = subjectFile('sub', 'parts'), movedParts = path.join(root, 'parts-elsewhere');
   fs.renameSync(partsDir, movedParts);
   fs.symlinkSync(movedParts, partsDir, dirLink);

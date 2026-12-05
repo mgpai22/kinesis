@@ -972,14 +972,16 @@ function cmdDiscover(pos: string[], o: Options) {
   if (o.merge) {
     let merged;
     try { merged = mergeParts(dir); } catch (e) { die(`discover --merge refused; dossier.json is unchanged:\n${e instanceof Error ? e.message : String(e)}`); }
-    // The whole candidate must pass the check before it replaces dossier.json. Only a merge with no project entries yet
-    // (the first) may fall short on the counts and the project topic, which the main agent adds next.
-    const candidate = checkDossier(dir, merged.json);
-    const first = !(JSON.parse(merged.json) as Dossier).topics.some(t => t.area === 'project');
-    const blocking = candidate.reasons.filter(r => !(first && candidate.shortfall.includes(r)));
+    // The readers' parts must pass the check on their own before they replace dossier.json; only the counts and the
+    // project topic, which the main agent adds, may fall short there. Kept project entries never block the merge: one
+    // whose cite no longer verifies after a refresh is listed, for its author to fix before --check.
+    const parts = checkDossier(dir, merged.partsJson), blocking = parts.reasons.filter(r => !parts.shortfall.includes(r));
     if (blocking.length) die(`discover --merge refused; dossier.json is unchanged:\n${blocking.join('\n')}`);
     putFile(path.join(dir, 'dossier.json'), merged.json);
     log(`merged ${plural(merged.parts, 'part')} into ${path.join(dir, 'dossier.json')}, keeping ${plural(merged.kept, 'project entry', 'project entries')} from the previous dossier`);
+    const whole = checkDossier(dir), first = !(JSON.parse(merged.json) as Dossier).topics.some(t => t.area === 'project');
+    const pending = whole.reasons.filter(r => !(first && whole.shortfall.includes(r)));
+    if (pending.length) log(`project entries to fix in dossier.json before ${cli('discover', subject, '--check', ...rootArgs())} passes:\n${pending.map(r => `  - ${r}`).join('\n')}`);
     if (!o.check && !o.map) return;
   }
   if (o.check) {

@@ -288,7 +288,8 @@ function partProblems(part: unknown, area: Area): string[] {
 // dossier.json that no area owns are kept: the main agent's project topics, claims, distinctions and weight rows, and
 // its questions. Nothing is written here; the caller replaces dossier.json.
 // ponytail: a question is owned by no area, so one a rerun reader dropped stays; give questions ids if that matters.
-export function mergeParts(dir: string): { parts: number; kept: number; json: string } {
+// partsJson is the same dossier without the kept entries: the readers' work alone, which the merge must check on its own.
+export function mergeParts(dir: string): { parts: number; kept: number; json: string; partsJson: string } {
   const reasons: string[] = [], areas = readAreas(dir, reasons);
   if (!areas) throw new Error(reasons.join(' '));
   const partsDir = path.join(dir, 'parts'), ids = areas.map(a => a.id);
@@ -331,6 +332,8 @@ export function mergeParts(dir: string): { parts: number; kept: number; json: st
     weight: list('weight').filter(w => record(w) && w.area === PROJECT_AREA),
     questions: list('questions').filter(q => nonempty(q) && !merged.questions.includes(q)),
   };
+  const subject = path.basename(path.resolve(dir));
+  const partsJson = JSON.stringify({ subject, summary: summaries.join('\n\n'), ...merged }, null, 2);
   for (const k of ['claims', 'distinctions', 'topics', 'weight', 'questions'] as const) merged[k].push(...kept[k]);
   for (const k of ['claims', 'distinctions', 'topics'] as const) {
     const seen = new Set<string>();
@@ -341,8 +344,8 @@ export function mergeParts(dir: string): { parts: number; kept: number; json: st
   }
   if (reasons.length) throw new Error(reasons.join('\n'));
   const summary = nonempty(old.summary) ? old.summary : summaries.join('\n\n');
-  const json = JSON.stringify({ subject: path.basename(path.resolve(dir)), summary, ...merged }, null, 2);
-  return { parts: areas.length, kept: Object.values(kept).reduce((n, l) => n + l.length, 0), json };
+  const json = JSON.stringify({ subject, summary, ...merged }, null, 2);
+  return { parts: areas.length, kept: Object.values(kept).reduce((n, l) => n + l.length, 0), json, partsJson };
 }
 
 // A regular file's bytes, else null: a link may point anywhere and a FIFO would block.

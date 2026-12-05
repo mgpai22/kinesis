@@ -62,6 +62,12 @@ export function repoCommit(repo: string): string | null {
   }
 }
 
+// The real path of the work tree root of the git repository that holds dir, or null outside one.
+export function repoRoot(dir: string): string | null {
+  const result = Bun.spawnSync(['git', '-C', dir, 'rev-parse', '--show-toplevel'], { stdout: 'pipe', stderr: 'ignore' });
+  try { return result.success ? fs.realpathSync(result.stdout.toString().trim()) : null; } catch { return null; }
+}
+
 // One regular file tracked at a commit. Symlinks (mode 120000) and submodules (160000) are never listed, so nothing
 // read from the repository can point outside it or block like a FIFO in the work tree.
 export interface Blob { path: string; oid: string; size: number }
@@ -258,9 +264,14 @@ export function nonempty(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
+// A subject file, read only when it is a regular file: a link could point outside the subject and a FIFO would block.
 export function readJSONFile(file: string, reasons: string[]): { ok: true; data: unknown; bytes: Buffer } | { ok: false } {
   let bytes: Buffer;
   try {
+    if (!fs.lstatSync(file).isFile()) {
+      reasons.push(`${file} is not a regular file; replace it with one.`);
+      return { ok: false };
+    }
     bytes = fs.readFileSync(file);
   } catch (error) {
     const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT';

@@ -576,6 +576,44 @@ if (process.platform !== 'win32') {
   const r = spawnSync('sh', [CLI, 'final', work, '--keep'], { encoding: 'utf8', timeout: 30_000 });
   fails(r, 'plan\\.json: not a regular file', 'final with a FIFO plan.json');
 }
+// A git repository with one commit, for discover.
+function gitRepo(dir: string, files: Record<string, string>) {
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  }
+  for (const args of [['init', '-q'], ['add', '-A'], ['commit', '-qm', 'one']]) {
+    const r = spawnSync('git', ['-C', dir, '-c', 'user.name=k', '-c', 'user.email=k@k', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+  }
+  return dir;
+}
+const subjects = path.join(root, 'subjects'), subjectFile = (s: string, ...p: string[]) => path.join(subjects, '_subjects', s, ...p);
+const discover = (...args: string[]) => cli('discover', ...args, '--out', subjects);
+const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alpha\nbeta\n', 'README.md': '# r\n' });
+// discover reads the repository root at a commit and never writes inside it; the subject folder stays inside the output
+// root, checked before anything is created.
+{
+  ok(discover('sub', '--repo', path.join(subjectRepo, 'src')), 'discover from a subdirectory');
+  assert.equal(JSON.parse(fs.readFileSync(subjectFile('sub', 'source.json'), 'utf8')).repo, fs.realpathSync(subjectRepo));
+  fs.mkdirSync(path.join(root, 'not-git'));
+  fails(discover('plain', '--repo', path.join(root, 'not-git')), 'not in a git repository', 'discover outside git');
+  fails(cli('discover', 'inner', '--repo', subjectRepo, '--out', path.join(subjectRepo, 'out')), 'inside .*discover never writes', 'output root inside the repository');
+  assert.equal(fs.existsSync(path.join(subjectRepo, 'out')), false, 'discover wrote inside the repository');
+  fails(discover('nosuch', '--check'), 'discover nosuch --repo PATH', 'check of an unknown subject');
+  assert.equal(fs.existsSync(subjectFile('nosuch')), false, 'a refused check created the subject folder');
+  const linkedOut = path.join(root, 'subjects-linked'), elsewhere = path.join(root, 'subjects-elsewhere');
+  fs.mkdirSync(linkedOut); fs.mkdirSync(elsewhere);
+  fs.symlinkSync(elsewhere, path.join(linkedOut, '_subjects'), dirLink);
+  fails(cli('discover', 'x', '--repo', subjectRepo, '--out', linkedOut), 'resolves outside', 'linked _subjects');
+  assert.deepEqual(fs.readdirSync(elsewhere), [], 'discover created a folder through a linked _subjects');
+  if (process.platform !== 'win32') {
+    assert.equal(spawnSync('mkfifo', [subjectFile('sub', 'dossier.json')]).status, 0);
+    const r = spawnSync('sh', [CLI, 'discover', 'sub', '--check', '--out', subjects], { encoding: 'utf8', timeout: 20_000 });
+    fails(r, 'not a regular file', 'check with a FIFO dossier.json');
+    fs.rmSync(subjectFile('sub', 'dossier.json'));
+  }
+}
 // --draft is kept when the same request is repeated, and reset by --force unless --draft is given again.
 {
   const work = path.join(root, 'draft', 'work'), draft = () => JSON.parse(fs.readFileSync(path.join(work, 'intake.json'), 'utf8')).draft;

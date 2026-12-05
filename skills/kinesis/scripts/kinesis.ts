@@ -19,7 +19,7 @@ import { checkIntake, profileHash, questionHash, stagePrompt, FILES as INTAKE, t
 import { entryBrief, fromStoryboard, insertAt, planGate, planRows, stamp, syncStoryboard, unclaimed, validatePlan,
   type PlanEntry, type PlanFile, type RawChapter, type RawStoryboard, type Where } from './src/plan.ts';
 import { DEVICE, idProblem } from './src/ids.ts';
-import { areaPrompt, checkDossier, discoverPrompt, excludeList, splitAreas, dossierHash, inventory, mergeParts, repoCommit, subjectDir, type Cite, type Dossier, type DossierResult, type Source } from './src/dossier.ts';
+import { areaPrompt, checkDossier, discoverPrompt, excludeList, splitAreas, dossierHash, inventory, mergeParts, repoCommit, repoRoot, subjectDir, type Cite, type Dossier, type DossierResult, type Source } from './src/dossier.ts';
 import { AUDIENCES, checkSeries, DIGEST_ID, formatSeries, readAudience, type Audience, seriesHash, seriesPrompt, type Series, type SeriesResult, type Video } from './src/series.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
 import { launchChromium } from './src/browser.ts';
@@ -157,8 +157,9 @@ function defaultJobs(mode = 'draft') {
 }
 function readJSON<T>(f: string, fallback: T): T;
 function readJSON<T>(f: string): T | null;
+// A regular file's JSON, else the fallback: a link may point anywhere and a FIFO would block.
 function readJSON<T>(f: string, fallback: T | null = null): T | null {
-  try { return JSON.parse(fs.readFileSync(f, 'utf8')) as T; } catch { return fallback; }
+  try { return fs.lstatSync(f).isFile() ? JSON.parse(fs.readFileSync(f, 'utf8')) as T : fallback; } catch { return fallback; }
 }
 let outputRoot: string | undefined;
 function conceptRoot() { return path.resolve(outputRoot || process.env.KINESIS_OUT || path.join(os.homedir(), 'Videos', 'kinesis')); }
@@ -342,8 +343,13 @@ function subjectOf(arg: string | undefined) {
   return subject;
 }
 const rootArgs = () => outputRoot ? ['--out', conceptRoot()] : [];
-const discoverFix = (subject: string) => `Run ${cli('discover', subject, ...rootArgs())}, give the prompt to a fresh-context subagent that writes dossier.json, `
-  + `then run ${cli('discover', subject, '--check', ...rootArgs())}.`;
+// The subject folder, checked to stay inside the output root before anything reads or creates it.
+const subjectFolder = (subject: string) => within(conceptRoot(), subjectDir(conceptRoot(), subject), `subject folder for ${subject}`);
+const discoverStart = (subject: string) => `Run ${cli('discover', subject, '--repo', 'PATH', ...rootArgs())}, give each prompt it prints to its own fresh-context subagent, `
+  + `then run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}.`;
+const discoverFix = (subject: string, stale: boolean) => stale
+  ? `Run ${cli('discover', subject, '--repo', readJSON<Source>(path.join(subjectFolder(subject), 'source.json'))?.repo ?? 'PATH', ...rootArgs())} to record the new commit, give each new prompt to its own fresh-context subagent, then run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}.`
+  : `Fix a reader's entries in its parts/<area>.json and run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}; fix project entries in dossier.json and run ${cli('discover', subject, '--check', ...rootArgs())}.`;
 type Chosen = { kind: 'topic'; subject: string; dossier: Dossier; topic: Dossier['topics'][number] }
   | { kind: 'video'; subject: string; dossier: Dossier; video: Video; merged: Series['merged'] };
 function chosenBrief(o: Options): Chosen | null {
@@ -352,7 +358,7 @@ function chosenBrief(o: Options): Chosen | null {
     if (topicId !== undefined || videoId !== undefined) die('--topic and --video need --subject');
     return null;
   }
-  const subject = subjectOf(subjectArg), dir = subjectDir(conceptRoot(), subject);
+  const subject = subjectOf(subjectArg), dir = subjectFolder(subject);
   if (!topicId === !videoId) die(`--subject ${subject} needs either --topic ID, one of the topics in ${path.join(dir, 'dossier.json')}, or --video ID, one of the videos in ${path.join(dir, 'series.json')}`);
   const report = readJSON<DossierResult>(path.join(dir, 'discover-report.json'));
   const current = fs.existsSync(path.join(dir, 'dossier.json')) ? dossierHash(dir) : '';
@@ -853,7 +859,7 @@ function ttsGates(work: string, sb: Storyboard, skipAudit: boolean) {
 }
 function topicMap(dir: string, subject: string) {
   const dossier = readJSON<Dossier>(path.join(dir, 'dossier.json'));
-  if (!dossier || !Array.isArray(dossier.topics)) die(`no readable dossier.json with topics in ${dir}. ${discoverFix(subject)}`);
+  if (!dossier || !Array.isArray(dossier.topics)) die(`no readable dossier.json with topics in ${dir}. ${discoverStart(subject)}`);
   const areas = new Map<string, Dossier['topics']>();
   for (const topic of dossier.topics) areas.set(topic.area, [...(areas.get(topic.area) ?? []), topic]);
   return [
@@ -862,9 +868,8 @@ function topicMap(dir: string, subject: string) {
   ].join('\n');
 }
 function cmdSeries(pos: string[], o: Options) {
-  const subject = subjectOf(pos[1]), root = conceptRoot(), dir = subjectDir(root, subject);
-  within(root, dir, `subject folder ${dir}`);
-  if (!fs.existsSync(path.join(dir, 'dossier.json'))) die(`no dossier.json for ${subject}. ${discoverFix(subject)}`);
+  const subject = subjectOf(pos[1]), dir = subjectFolder(subject);
+  if (!fs.existsSync(path.join(dir, 'dossier.json'))) die(`no dossier.json for ${subject}. ${discoverStart(subject)}`);
   const seriesFile = path.join(dir, 'series.json'), checkCmd = cli('series', subject, '--check', ...rootArgs());
   if (o.check) {
     const report = checkSeries(dir);
@@ -895,9 +900,8 @@ function cmdSeries(pos: string[], o: Options) {
   else log(`${seriesFile} does not pass its check; run ${checkCmd} to see why`);
 }
 function cmdDiscover(pos: string[], o: Options) {
-  const subject = subjectOf(pos[1]), root = conceptRoot(), dir = subjectDir(root, subject);
-  fs.mkdirSync(dir, { recursive: true });
-  within(root, dir, `subject folder ${dir}`);
+  const subject = subjectOf(pos[1]), dir = subjectFolder(subject), repoArg = option(o, 'repo');
+  if (repoArg === undefined && !lexists(path.join(dir, 'source.json'))) die(`no repository recorded for ${subject}. ${discoverStart(subject)}`);
   if (o.merge) {
     try {
       const { parts, file } = mergeParts(dir);
@@ -911,26 +915,28 @@ function cmdDiscover(pos: string[], o: Options) {
     console.table({ status: report.pass ? 'PASS' : 'FAIL', claims: report.claims, verified: report.verified, contradicted: report.contradicted,
       distinctions: report.distinctions, topics: report.topics, kinds: report.kinds, areas: report.areas,
       catalog: `${report.covered} of ${report.units} units`, stale: report.stale });
-    if (!report.pass) die(`${report.reasons.join('\n')}\n${discoverFix(subject)}`);
+    if (!report.pass) die(`${report.reasons.join('\n')}\n${discoverFix(subject, report.stale)}`);
     if (!o.map) return;
   }
   if (o.map) return void console.log(topicMap(dir, subject));
-  const sourceFile = path.join(dir, 'source.json'), repoArg = option(o, 'repo');
+  const sourceFile = path.join(dir, 'source.json');
   let source: Source;
   if (repoArg !== undefined) {
-    const repo = path.resolve(repoArg);
-    if (!fs.existsSync(repo) || !fs.statSync(repo).isDirectory()) die(`--repo ${repo} is not an existing directory`);
+    const given = path.resolve(repoArg), repo = repoRoot(given);
+    if (!repo) die(`--repo ${given} is not in a git repository; discover reads a git repository at its HEAD commit`);
+    const commit = repoCommit(repo);
+    if (!commit) die(`${repo} has no commit yet; discover reads a git repository at its HEAD commit`);
+    const out = realExisting(conceptRoot());
+    if (out === repo || inside(repo, out)) die(`the output root ${conceptRoot()} is inside ${repo}; discover never writes in the repository it reads. Pass --out DIR outside it.`);
+    if (repo !== fs.realpathSync(given)) log(`using the repository root ${repo}; --exclude leaves parts of it out`);
     let exclude: string[] = [];
     try { exclude = excludeList(option(o, 'exclude') ?? ''); } catch (e) { die(e instanceof Error ? e.message : String(e)); }
-    const commit = repoCommit(repo);
-    if (!commit) die(`--repo ${repo} has no readable commit; discover reads a git repository at its HEAD commit`);
     source = { repo, commit, exclude };
+    fs.mkdirSync(dir, { recursive: true });
     putFile(sourceFile, JSON.stringify(source, null, 2));
   } else {
     const saved = readJSON<Partial<Source>>(sourceFile);
-    if (typeof saved?.repo !== 'string' || typeof saved.commit !== 'string') {
-      die(`no repository recorded for ${subject}; run ${cli('discover', subject, '--repo', 'PATH', ...rootArgs())}`);
-    }
+    if (typeof saved?.repo !== 'string' || typeof saved.commit !== 'string') die(`no repository recorded for ${subject}. ${discoverStart(subject)}`);
     source = { repo: saved.repo, commit: saved.commit, exclude: Array.isArray(saved.exclude) ? saved.exclude : [] };
   }
   const methodFile = path.join(HERE, '..', 'references', 'discover.md');
@@ -941,10 +947,10 @@ function cmdDiscover(pos: string[], o: Options) {
   let units;
   try { units = inventory(source.repo, source.commit, source.exclude ?? []); } catch (e) { die(e instanceof Error ? e.message : String(e)); }
   putFile(path.join(dir, 'inventory.json'), JSON.stringify(units, null, 2));
-  const areas = splitAreas(units), promptDir = path.join(dir, 'prompts');
+  const areas = splitAreas(units), promptDir = under(dir, 'prompts');
   fs.rmSync(promptDir, { recursive: true, force: true });
   fs.mkdirSync(promptDir, { recursive: true });
-  fs.mkdirSync(path.join(dir, 'parts'), { recursive: true });
+  fs.mkdirSync(under(dir, 'parts'), { recursive: true });
   putFile(path.join(dir, 'areas.json'), JSON.stringify(areas, null, 2));
   for (const area of areas) putFile(path.join(promptDir, `${area.id}.md`), areaPrompt(base, area, dir));
   log(`inventory: ${units.length} units (${units.filter(u => u.kind === 'folder').length} folders, ${units.filter(u => u.kind === 'docs').length} docs pages) in ${areas.length} areas`);

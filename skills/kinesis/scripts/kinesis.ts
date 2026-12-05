@@ -426,22 +426,48 @@ function workJSON(work: string, name: string): unknown {
   return r.data;
 }
 // Commands that read, change and rewrite work files hold work/.kinesis.lock, a folder: mkdir is atomic, so two edits
-// never interleave and neither is lost. The exit hook removes the lock when die() ends the process inside it.
+// never interleave and neither is lost. The folder holds the owner's pid. It is removed when the command ends, when
+// die() ends it, and on SIGINT, SIGTERM or SIGHUP (the signal then takes effect once the edit is done); only a kill that
+// cannot be caught (SIGKILL, a crash, a power cut) leaves it behind.
 const WORK_LOCK_STALE_MS = 2 * 60_000;
+const LOCK_SIGNALS: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 function withLock<T>(work: string, fn: () => T): T {
-  const lock = under(work, '.kinesis.lock');
+  const lock = under(work, '.kinesis.lock'), owner = path.join(lock, 'pid');
+  const removeIt = `delete that folder (${WIN ? `Remove-Item -Recurse -Force ${shq(lock)}` : `rm -r ${shq(lock)}`})`;
   for (let waited = false; ; waited = true) {
     try { fs.mkdirSync(lock); break; } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
     let st: fs.Stats;
     try { st = fs.lstatSync(lock); } catch { continue; }
-    if (!st.isDirectory()) die(`${lock} is not a folder; remove it and rerun`);
-    if (Date.now() - st.mtimeMs > WORK_LOCK_STALE_MS) die(`another kinesis command has held ${lock} for over two minutes; if none is running, remove that folder and rerun`);
+    if (!st.isDirectory()) die(`${lock} is not a folder; ${removeIt.replace('folder', 'file')} and rerun`);
+    if (Date.now() - st.mtimeMs > WORK_LOCK_STALE_MS) {
+      let pid = 0;
+      try { pid = Number(fs.readFileSync(owner, 'utf8')) || 0; } catch { /* taken by a kinesis older than 0.3.0, or killed before writing it */ }
+      let running = false;
+      try { if (pid) { process.kill(pid, 0); running = true; } } catch (e) { running = (e as NodeJS.ErrnoException).code === 'EPERM'; }
+      die(running
+        ? `process ${pid} has held ${lock} for over two minutes and is still running. Wait for it to finish, or stop it, then rerun.`
+        : `${lock} was left by a kinesis command that was killed${pid ? ` (process ${pid}, which is no longer running)` : ''}. `
+          + `It is safe to delete once no other kinesis command is running on this project: ${removeIt}, then rerun.`);
+    }
     if (!waited) log(`waiting for another kinesis command to release ${lock}`);
     Bun.sleepSync(50);
   }
-  const release = () => { try { fs.rmSync(lock, { recursive: true, force: true }); } catch { /* the next run reports it once stale */ } };
+  let held = true;
+  const release = () => {
+    if (!held) return;
+    held = false;
+    try { fs.rmSync(lock, { recursive: true, force: true }); } catch (e) {
+      console.error(`[kinesis] WARNING: could not remove the lock ${lock}: ${(e as Error).message}. Other edits wait for it; once no kinesis command is running on this project, ${removeIt}.`);
+    }
+  };
+  // once: the listener is gone when it runs, so the signal raised again gets its default action and ends the process.
+  const onSignal = (sig: NodeJS.Signals) => { release(); process.kill(process.pid, sig); };
   process.once('exit', release);
-  try { return fn(); } finally { release(); process.removeListener('exit', release); }
+  for (const s of LOCK_SIGNALS) process.once(s, onSignal);
+  try {
+    fs.writeFileSync(owner, String(process.pid));
+    return fn();
+  } finally { release(); }
 }
 // User text, verbatim: the words after the action, or the contents of --file F (one trailing newline dropped).
 // Trimmed only to test for blank input.
@@ -471,9 +497,7 @@ function depthOf(work: string, strict: boolean): Depth {
   if (strict) log(`no ${INTAKE.intake}: using the strict newcomer budget (${DEFAULT_BUDGET.wordsPerTerm} words per term, ${DEFAULT_BUDGET.properNouns} proper nouns). New videos start with ${cli('intake', work, 'request', '…')}.`);
   return { budget: DEFAULT_BUDGET, video: '' };
 }
-function intakeRequest(work: string, pos: string[], o: Options) {
-  const usage = `usage: ${cli('intake', work, 'request', "<the user's request, verbatim>")} [--draft] [--force], or --file F in place of the text`;
-  const request = userText(pos.slice(3), o, usage);
+function intakeRequest(work: string, request: string, o: Options) {
   const got = readWork(work, INTAKE.intake), d = got.data as Partial<Intake> | undefined;
   const cur = !got.error && d && typeof d === 'object' && typeof d.request === 'string' ? d : undefined;
   if (!got.missing && !cur && !o.force) die(`${got.f} is unusable (${got.error ?? 'no request'}); pass --force to replace it`);
@@ -484,10 +508,7 @@ function intakeRequest(work: string, pos: string[], o: Options) {
   const draft = o.draft ? true : same ? cur!.draft === true : false;
   putFile(got.f, JSON.stringify({ request, draft, answers: same && cur!.answers && typeof cur!.answers === 'object' ? cur!.answers : {} }, null, 2));
 }
-function intakeAnswer(work: string, pos: string[], o: Options) {
-  const id = pos[3], usage = `usage: ${cli('intake', work, 'answer', '<id>', '--q', '<version>', "<the user's words>")}, or --file F in place of the words. ${cli('intake', work)} prints each question with its version.`;
-  const version = option(o, 'q');
-  if (!id || !version) die(usage);
+function intakeAnswer(work: string, id: string, version: string, words: string) {
   const r = checkIntake(work, cmdFor(work));
   if (!r.questions) die(`no questions to answer yet (stage: ${r.stage}).\n${r.reasons.join('\n')}`);
   const q = r.questions.find(x => x.id === id);
@@ -495,14 +516,22 @@ function intakeAnswer(work: string, pos: string[], o: Options) {
   // The reply is bound to the question the user saw: the version printed with it. A question reworded since then
   // refuses the reply, and rewording it later voids the reply.
   if (version !== questionHash(q)) die(`question ${id} changed since version ${version} was shown, so this reply may answer another question; nothing was recorded. Run ${cli('intake', work)}, ask the user the question as printed now, and record the reply with its new version.`);
-  const words = userText(pos.slice(4), o, usage), intake = r.intake!;
+  const intake = r.intake!;
   putFile(under(work, INTAKE.intake), JSON.stringify({ ...intake, answers: { ...intake.answers, [id]: { q: version, text: words } } }, null, 2));
 }
 function cmdIntake(pos: string[], o: Options) {
   const work = workDir(pos[1]);
-  if (pos[2] === 'request') withLock(work, () => intakeRequest(work, pos, o));
-  else if (pos[2] === 'answer') withLock(work, () => intakeAnswer(work, pos, o));
-  else if (pos[2]) die(`unknown intake action ${pos[2]}; use request, answer, or --check`);
+  // The user's text is read before the lock, so a slow or blocked --file never holds up other edits.
+  if (pos[2] === 'request') {
+    const request = userText(pos.slice(3), o, `usage: ${cli('intake', work, 'request', "<the user's request, verbatim>")} [--draft] [--force], or --file F in place of the text`);
+    withLock(work, () => intakeRequest(work, request, o));
+  } else if (pos[2] === 'answer') {
+    const id = pos[3], version = option(o, 'q');
+    const usage = `usage: ${cli('intake', work, 'answer', '<id>', '--q', '<version>', "<the user's words>")}, or --file F in place of the words. ${cli('intake', work)} prints each question with its version.`;
+    if (!id || !version) die(usage);
+    const words = userText(pos.slice(4), o, usage);
+    withLock(work, () => intakeAnswer(work, id, version, words));
+  } else if (pos[2]) die(`unknown intake action ${pos[2]}; use request, answer, or --check`);
   const r = checkIntake(work, cmdFor(work));
   if (r.stage === 'answers') {
     console.log('Ask the user these, word for word, and record each reply:');

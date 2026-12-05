@@ -441,6 +441,41 @@ for (const enabled of [false, true]) {
   fails(cli('plan', work, 'sync', '--prune'), 'no chapters', 'sync to an empty plan');
   assert.equal(read('storyboard.json'), sb1);
 }
+// The work lock: a command interrupted while it holds the lock removes it, and the signal still ends the command;
+// --file is read before the lock is taken; a lock left by a killed command says when it is safe to delete.
+if (process.platform !== 'win32') {
+  const big = { chapters: Array.from({ length: 3000 }, (_, i) => ({ id: `c${i}`, title: `C${i}`, question: 'Q', must: [], avoid: [] })) };
+  for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+    const work = path.join(root, `lock-${sig}`, 'work'), lock = path.join(work, '.kinesis.lock');
+    ok(cli('init', work), 'init');
+    fs.writeFileSync(path.join(work, 'plan.json'), JSON.stringify(big));
+    const child = spawn('sh', [CLI, 'plan', work, 'sync', '--prune'], { stdio: 'ignore' }), closed = once(child, 'close');
+    while (!fs.existsSync(lock) && child.exitCode === null) await Bun.sleep(1);
+    child.kill(sig);
+    const [, signal] = await closed;
+    assert.equal(signal, sig, `${sig} did not end the command`);
+    assert.equal(fs.existsSync(lock), false, `${sig} left the work lock behind`);
+  }
+  const work = path.join(root, 'lock-file', 'work'), lock = path.join(work, '.kinesis.lock'), fifo = path.join(root, 'request.fifo');
+  ok(cli('init', work), 'init');
+  assert.equal(spawnSync('mkfifo', [fifo]).status, 0);
+  const request = spawn('sh', [CLI, 'intake', work, 'request', '--file', fifo], { stdio: 'ignore' }), requested = once(request, 'close');
+  await Bun.sleep(500);
+  const edit = spawnSync('sh', [CLI, 'plan', work, 'add', 'c1', '--title', 'C1', '--question', 'Q'], { encoding: 'utf8', timeout: 20_000 });
+  ok(edit, 'plan add while intake request waits for its --file');
+  fs.writeFileSync(fifo, 'the request\n');
+  assert.equal((await requested)[0], 0);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(work, 'intake.json'), 'utf8')).request, 'the request');
+  fs.mkdirSync(lock);
+  const dead = spawnSync('true').pid;
+  fs.writeFileSync(path.join(lock, 'pid'), String(dead));
+  const old = new Date(Date.now() - 3 * 60_000);
+  fs.utimesSync(lock, old, old);
+  const stale = cli('plan', work, 'add', 'c2', '--title', 'C2', '--question', 'Q');
+  fails(stale, `process ${dead}, which is no longer running\\)\\. It is safe to delete`, 'stale lock');
+  assert.equal(spawnSync('sh', ['-c', stale.stderr.match(/\((rm -r [^)]*)\)/)![1]!]).status, 0, 'the printed rm command');
+  ok(cli('plan', work, 'add', 'c2', '--title', 'C2', '--question', 'Q'), 'plan add after the stale lock is deleted');
+}
 // Two storyboard chapters with one id: plan commands refuse before writing. A storyboard without ids imports, and
 // the ids it was given are saved.
 {

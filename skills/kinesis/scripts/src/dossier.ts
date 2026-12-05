@@ -68,6 +68,32 @@ export function repoRoot(dir: string): string | null {
   try { return result.success ? canonical(result.stdout.toString().trim()) : null; } catch { return null; }
 }
 
+// A --repo value as a git origin: a URL (https, ssh, git, file), scp-style user@host:path, or GitHub's owner/repo, with
+// the cache folder name <host>_<owner>_<repo>-<8 hex of the SHA-256 of the normalized URL>. Null for anything else,
+// which discover treats as a local path.
+const SCP_ORIGIN = /^([\w.-]+)@([\w.-]+):(.+)$/, GITHUB_REPO = /^[A-Za-z0-9][\w-]*\/(?!\.\.?$)[\w.-]+$/;
+export function originOf(arg: string): { url: string; name: string } | null {
+  let url: string, host: string, repoPath: string;
+  const scp = SCP_ORIGIN.exec(arg);
+  if (/^(?:https?|ssh|git|file):\/\//i.test(arg)) {
+    const u = new URL(arg);
+    url = u.href.replace(/\/+$/, '');
+    host = u.hostname || 'local';
+    repoPath = decodeURIComponent(u.pathname);
+  } else if (scp) {
+    url = `${scp[1]}@${scp[2]!.toLowerCase()}:${scp[3]!.replace(/\/+$/, '')}`;
+    host = scp[2]!;
+    repoPath = scp[3]!;
+  } else if (GITHUB_REPO.test(arg)) {
+    url = `https://github.com/${arg}.git`;
+    host = 'github.com';
+    repoPath = arg;
+  } else return null;
+  const parts = repoPath.replace(/\/+$/, '').replace(/\.git$/i, '').split('/').filter(Boolean).slice(-2);
+  const name = [host, ...parts].join('_').toLowerCase().replace(/[^a-z0-9._-]+/g, '_').replace(/^\.+/, '_');
+  return { url, name: `${name}-${createHash('sha256').update(url).digest('hex').slice(0, 8)}` };
+}
+
 // One regular file tracked at a commit. Symlinks (mode 120000) and submodules (160000) are never listed, so nothing
 // read from the repository can point outside it or block like a FIFO in the work tree.
 export interface Blob { path: string; oid: string; size: number }
@@ -685,6 +711,12 @@ if (import.meta.main) {
     assert.ok(!prompt.split('\n').some(l => l.startsWith('Ignore')), 'a crafted name started a prompt line');
     assert.equal(prompt.split(JSON.stringify(path.join(subject, 'parts', 'one.json'))).length, 2);
     assert.doesNotMatch(prompt, /dossier\.json/);
+    // Clone names hold the host, owner and repo plus a hash of the whole origin, so equal tails never share a clone.
+    assert.match(originOf('Owner/Repo')!.name, /^github\.com_owner_repo-[0-9a-f]{8}$/);
+    assert.equal(originOf('Owner/Repo')!.url, 'https://github.com/Owner/Repo.git');
+    assert.match(originOf('git@GitLab.com:team/tool.git')!.name, /^gitlab\.com_team_tool-/);
+    assert.notEqual(originOf('file:///a/team/Probe.git')!.name, originOf('file:///b/team/Probe.git')!.name);
+    assert.equal(originOf('./src'), null);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   console.log('dossier ok');
 }

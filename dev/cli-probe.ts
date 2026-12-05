@@ -693,8 +693,9 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
   const first = clone();
   ok(first, 'discover a git URL');
   assert.match(first.stdout, /cloning /);
-  assert.deepEqual(fs.readdirSync(repos), ['remote_probe']);
-  assert.deepEqual([commit().repo, commit().origin], [canonical(path.join(repos, 'remote_probe')), url]);
+  const [cached] = fs.readdirSync(repos);
+  assert.match(cached!, /^local_remote_probe-[0-9a-f]{8}$/);
+  assert.deepEqual([commit().repo, commit().origin], [canonical(path.join(repos, cached!)), url]);
   const before = commit().commit;
   fs.appendFileSync(path.join(subjectRepo, 'README.md'), 'newer\n');
   for (const args of [['-c', 'user.name=k', '-c', 'user.email=k@k', '-c', 'commit.gpgsign=false', 'commit', '-qam', 'three'], ['push', '--quiet', bare, 'HEAD:refs/heads/master', 'HEAD:refs/heads/main']]) {
@@ -706,6 +707,17 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
   assert.equal(commit().commit, before, 'a reused clone fetched without --refresh');
   ok(clone('--refresh'), 'discover --refresh');
   assert.notEqual(commit().commit, before, '--refresh did not fetch');
+  // Another origin with the same last two path parts gets a clone of its own and its own commit; a cached clone whose
+  // origin is another URL is refused rather than used.
+  const otherBare = path.join(root, 'elsewhere', 'remote', 'Probe.git'), otherUrl = pathToFileURL(otherBare).href;
+  assert.equal(spawnSync('git', ['clone', '--quiet', '--bare', gitRepo(path.join(root, 'other-repo'), { 'x.ts': 'x\n' }), otherBare]).status, 0);
+  ok(run(['discover', 'other', '--repo', otherUrl, '--out', subjects], { env }), 'discover a second origin with the same name');
+  const otherClone = fs.readdirSync(repos).find(n => n !== cached)!;
+  assert.ok(otherClone, 'two origins shared one clone');
+  const otherHead = spawnSync('git', ['-C', otherBare, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+  assert.equal(JSON.parse(fs.readFileSync(subjectFile('other', 'source.json'), 'utf8')).commit, otherHead);
+  assert.equal(spawnSync('git', ['-C', path.join(repos, otherClone), 'remote', 'set-url', 'origin', url]).status, 0);
+  fails(run(['discover', 'other', '--repo', otherUrl, '--out', subjects], { env }), 'is a clone of', 'a cached clone of another origin');
 }
 // --draft is kept when the same request is repeated, and reset by --force unless --draft is given again.
 {

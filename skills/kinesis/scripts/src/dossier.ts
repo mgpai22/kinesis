@@ -55,13 +55,35 @@ export function subjectDir(root: string, subject: string): string {
 
 // Every git call allows only the https, ssh, git and file transports, reads no system config and never prompts for a
 // password. isolated (clone, fetch, checkout and the origin check) also reads no global config, so url.*.insteadOf
-// cannot rewrite the origin, and runs no hooks.
+// cannot rewrite the origin, and runs no hooks; config adds -c settings, such as the user's credential helpers.
 const NULL_DEVICE = process.platform === 'win32' ? 'NUL' : '/dev/null';
 const TRANSPORTS = ['protocol.allow=never', 'protocol.https.allow=always', 'protocol.ssh.allow=always', 'protocol.git.allow=always', 'protocol.file.allow=always'];
-export function git(args: string[], opts: { isolated?: boolean; stdin?: Buffer } = {}) {
-  const config = [...TRANSPORTS, ...opts.isolated ? [`core.hooksPath=${NULL_DEVICE}`] : []].flatMap(c => ['-c', c]);
+export function git(args: string[], opts: { isolated?: boolean; stdin?: Buffer; config?: string[] } = {}) {
+  const config = [...TRANSPORTS, ...opts.isolated ? [`core.hooksPath=${NULL_DEVICE}`] : [], ...opts.config ?? []].flatMap(c => ['-c', c]);
   const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', ...opts.isolated ? { GIT_CONFIG_GLOBAL: NULL_DEVICE } : {} };
   return Bun.spawnSync(['git', ...config, ...args], { stdin: opts.stdin ?? 'ignore', stdout: 'pipe', stderr: 'pipe', env });
+}
+
+// The user's credential helpers for an https origin, as -c settings for an isolated clone or fetch: credential.helper
+// and credential.<url>.helper from the system config (unless GIT_CONFIG_NOSYSTEM is set) and the global config, in
+// git's order. A repository's own config is never read, so the folder discover runs in cannot add a helper.
+export function credentialHelpers(url: string, env: Record<string, string | undefined> = process.env): string[] {
+  if (!/^https:\/\//i.test(url)) return [];
+  const host = new URL(url).hostname.toLowerCase(), out: string[] = [];
+  for (const scope of [...env.GIT_CONFIG_NOSYSTEM ? [] : ['--system'], '--global']) {
+    const read = (...args: string[]) => {
+      const r = Bun.spawnSync(['git', 'config', scope, '--includes', ...args], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', env });
+      return r.success ? r.stdout.toString().split('\n').filter(Boolean) : [];
+    };
+    out.push(...read('--get-all', 'credential.helper').map(h => `credential.helper=${h}`));
+    for (const line of read('--get-regexp', '^credential\\..+\\.helper$')) {
+      const space = line.indexOf(' '), key = space < 0 ? line : line.slice(0, space), pattern = key.slice('credential.'.length, -'.helper'.length);
+      let patternHost = '';
+      try { patternHost = new URL(pattern.includes('://') ? pattern : `https://${pattern}`).hostname.toLowerCase(); } catch { continue; }
+      if (patternHost === host) out.push(`${key}=${space < 0 ? '' : line.slice(space + 1)}`);
+    }
+  }
+  return out;
 }
 
 export function repoCommit(repo: string): string | null {
@@ -94,7 +116,7 @@ export function originOf(arg: string): { url: string; name: string } | null {
     let u: URL;
     try { u = new URL(arg); } catch { throw new Error('the value is not a valid URL'); }
     // A password, or any user name over https (a token), is a credential: refused, and never logged or saved.
-    if (u.password || (/^https?:$/.test(u.protocol) && u.username)) throw new Error('the URL carries credentials; use a URL without them and let git find its credentials itself');
+    if (u.password || (/^https?:$/.test(u.protocol) && u.username)) throw new Error('the URL carries credentials; use a URL without them, and the clone asks your git credential helpers (credential.helper) instead');
     url = u.href.replace(/\/+$/, '');
     host = u.hostname || 'local';
     repoPath = decodeURIComponent(u.pathname);
@@ -688,7 +710,7 @@ export function checkDossier(dir: string, candidate?: string): DossierResult {
 
 if (import.meta.main) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kinesis-dossier-')), repo = path.join(tmp, 'repo'), posix = process.platform !== 'win32';
-  const git = (...args: string[]) => {
+  const inRepo = (...args: string[]) => {
     const r = Bun.spawnSync(['git', '-C', repo, '-c', 'user.name=k', '-c', 'user.email=k@k', '-c', 'commit.gpgsign=false', ...args], { stdout: 'pipe', stderr: 'pipe' });
     assert.ok(r.success, r.stderr.toString());
     return r.stdout.toString().trim();
@@ -701,8 +723,8 @@ if (import.meta.main) {
     put('Vendor/lib/x.js', 'v\n'); put('tests/fixtures/f.txt', 'f\n'); put('tests/unit/t.ts', 't\n'); put('data/blob.dat', new Uint8Array([1, 0, 2]));
     put('lib/c.ts', 'alpha beta\ngamma delta\n'); put('..notes.txt', 'dots here\n'); put('big/huge.txt', 'x\n'.repeat(600_000));
     if (posix) { fs.mkdirSync(path.join(repo, 'docs')); fs.symlinkSync(path.join(tmp, 'outside.md'), path.join(repo, 'docs', 'link.md')); fs.writeFileSync(path.join(tmp, 'outside.md'), 'a\nb\nc\n'); }
-    git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'one');
-    const commit = git('rev-parse', 'HEAD');
+    inRepo('init', '-q'); inRepo('add', '-A'); inRepo('commit', '-qm', 'one');
+    const commit = inRepo('rev-parse', 'HEAD');
     // The work tree no longer matters: a dirty file and a FIFO in place of a tracked file change nothing and never block.
     put('src2/b.ts', 'changed\n'.repeat(9)); put('lib/c.ts', 'local edit\n'); put('new.ts', 'untracked\n');
     if (posix) { fs.rmSync(path.join(repo, 'tests', 'unit', 't.ts')); assert.ok(Bun.spawnSync(['mkfifo', path.join(repo, 'tests', 'unit', 't.ts')]).success); }
@@ -766,6 +788,21 @@ if (import.meta.main) {
     assert.match(originOf('git@GitLab.com:team/tool.git')!.name, /^gitlab\.com_team_tool-/);
     assert.notEqual(originOf('file:///a/team/Probe.git')!.name, originOf('file:///b/team/Probe.git')!.name);
     assert.equal(originOf('./src'), null);
+    // A query string or fragment is refused without echoing it.
+    for (const bad of ['https://h.example/a/b.git?token=s3cret', 'https://h.example/a/b.git#s3cret', 'git@h.example:a/b.git?s3cret']) {
+      assert.throws(() => originOf(bad), (e: Error) => /query string or fragment/.test(e.message) && !e.message.includes('s3cret'));
+    }
+    // The user's credential helpers reach an isolated git: the global helper and the one for this host, never another
+    // host's; git credential fill then gets its answer from the helper with no terminal prompt.
+    const home = path.join(tmp, 'home'), helper = '!f() { echo username=probe-user; echo password=probe-pass; }; f';
+    fs.mkdirSync(home);
+    fs.writeFileSync(path.join(home, '.gitconfig'), `[credential]\n\thelper = "${helper}"\n[credential "https://example.com"]\n\thelper = example-only\n[credential "https://other.org"]\n\thelper = other-only\n`);
+    const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: path.join(home, 'xdg'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: undefined };
+    const helpers = credentialHelpers('https://example.com/a/b.git', env);
+    assert.deepEqual(helpers, [`credential.helper=${helper}`, 'credential.https://example.com.helper=example-only']);
+    const fill = git(['credential', 'fill'], { isolated: true, config: helpers, stdin: Buffer.from('protocol=https\nhost=example.com\npath=a/b.git\n\n') });
+    assert.match(fill.stdout.toString(), /username=probe-user/, fill.stderr.toString());
+    assert.deepEqual(credentialHelpers('file:///a/b.git', env), []);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   console.log('dossier ok');
 }

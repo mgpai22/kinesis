@@ -19,7 +19,7 @@ import { checkIntake, profileHash, questionHash, stagePrompt, FILES as INTAKE, t
 import { entryBrief, fromStoryboard, insertAt, planGate, planRows, stamp, syncStoryboard, unclaimed, validatePlan,
   type PlanEntry, type PlanFile, type RawChapter, type RawStoryboard, type Where } from './src/plan.ts';
 import { DEVICE, idProblem } from './src/ids.ts';
-import { areaPrompt, checkDossier, DOSSIER_INPUTS, excludeList, git, splitAreas, inventory, mergeParts, originOf, plural, regularBytes, repoCommit, repoRoot, subjectDir, subjectInputs,
+import { areaPrompt, checkDossier, credentialHelpers, DOSSIER_INPUTS, excludeList, git, splitAreas, inventory, mergeParts, originOf, plural, regularBytes, repoCommit, repoRoot, subjectDir, subjectInputs,
   type Cite, type Dossier, type DossierResult, type Source } from './src/dossier.ts';
 import { AUDIENCES, checkSeries, DIGEST_ID, formatSeries, readAudience, SERIES_INPUTS, SERIES_REQUEST, seriesPrompt, type Audience, type Merge, type Series, type SeriesResult, type Video } from './src/series.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
@@ -946,8 +946,10 @@ function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: str
   if (!target) return { path: path.resolve(arg) };
   const { url, name } = target;
   const repos = process.env.KINESIS_REPOS || path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'kinesis', 'repos'), clone = path.join(repos, name);
+  // Isolated from global config, but with the user's credential helpers, so a private https origin still authenticates.
+  const helpers = credentialHelpers(url);
   const run = (...args: string[]) => {
-    const r = git(args, { isolated: true });
+    const r = git(args, { isolated: true, config: helpers });
     if (!r.success) throw new Error(`git ${args.filter(a => a !== '--quiet').join(' ')} failed: ${r.stderr.toString().trim()}`);
     return r.stdout.toString().trim();
   };

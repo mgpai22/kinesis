@@ -6,13 +6,13 @@ A topic is a unit of coverage. A video is what gets made. One video covers many 
 
 ## Run it
 
-1. `series <subject>` writes `series-prompt.md` in `<root>/_subjects/<subject>/`. Give it to a fresh-context subagent, or follow it yourself. It writes `series.json`.
-2. `series <subject> --check` confirms that every topic is placed exactly once, that each video fits its length, and that each video comes after the videos it depends on. Fix until it passes.
-3. Show the user what `series <subject>` prints: first the digest, one video of at most 12 minutes, offered as the recommendation, then the full numbered series as the alternative. Most people want the digest. Make the series videos only when the user asks for them. `init <slug> --subject <subject> --video digest` starts the digest; `--video <id>` starts one series video.
+1. `series <subject>` needs the user's audience, recorded with `series <subject> --audience <user|power-user|contributor> --said "<their words>"`, and a dossier whose check still passes. It writes `series-prompt.md` in `<root>/_subjects/<subject>/` for the digest only. Give it to a fresh-context subagent, or follow it yourself. It writes `series.json`.
+2. `series <subject> --check` confirms that every topic is in the digest or left out with a reason, and that the digest fits 5 to 12 minutes and 4 to 10 chapters. Fix until it passes. It then prints the choices: (1) the digest, (2) the full series, or (3) videos picked from it. Show them to the user unchanged. Most people want the digest.
+3. Only when the user picks (2) or (3), run `series <subject> --full`, give the new prompt to a fresh-context subagent, and check again. The check then also confirms that every topic is placed once in the series, that each video fits its length, and that each video comes after the videos it depends on. `init <slug> --subject <subject> --video digest` starts the digest; `--video <id>` starts one series video, with the ids the check prints.
 
 ## The digest: one video, only what matters
 
-The digest answers the audience's own question, "What do I need to know?", so nobody has to watch the whole series. Plan it before the series, from the whole dossier.
+The digest answers the audience's own question, "What do I need to know?", so nobody has to watch the whole series. Plan it from the whole dossier, before any series exists.
 
 1. **Name the viewer from the audience.** The prompt names the audience the user chose; write who that viewer is in `viewer`. What is noise depends on it:
    - `user`: uses the subject as shipped. Contributor material and internals are noise.
@@ -30,9 +30,9 @@ The digest answers the audience's own question, "What do I need to know?", so no
 7. **Fit 5 to 12 minutes in 4 to 10 chapters.** Cut leftOut topics until it fits, never a distinction. A distinction may go in `distinctionsLeft` only when the viewer will never meet it, and you must say why. The viewer meets a distinction when they see its effect, not only when they run it: a tool the subject uses on the viewer's behalf is met every time it works for them.
 8. **Results are for every audience; methods are not.** How the subject was measured is contributor material. What the measurement found, how it compares with the alternatives the viewer knows, is a one-line beat in the digest, with the number and its source.
 
-## How to group
+## How to group the full series
 
-The series is for the same audience as the digest. A video made mostly of topics the digest left out as noise for that audience does not belong in it: put those topics in reference, and the check fails while such a video remains.
+Only a prompt from `series <subject> --full` asks for the full series. The series is for the same audience as the digest. A video made mostly of topics the digest left out as noise for that audience does not belong in it: put those topics in reference, and the check fails while such a video remains. A series video never takes the id `digest`, and its merges apply only to series videos.
 
 1. **One learner question per video.** Group topics by what the viewer is trying to do or understand, not by folder or by the reader that found them. The start, how-to, inside and why topics about one feature usually become one video: what it is, how to use it, how it works, why it is built that way and how it compares.
 2. **Merge near-duplicates.** Topics that rest on mostly the same claims, or ask the same question from two sides (a docs page and the code behind it), become one chapter. Record the merge.
@@ -45,4 +45,4 @@ The series is for the same audience as the digest. A video made mostly of topics
    - `reference`: topics worth keeping in the dossier but not worth a video of their own. Say why.
 7. **Fewest videos.** After grouping, look for two videos that share a viewer and a question and merge them. Fewer, fuller videos beat many short ones, within the length cap.
 
-Every topic ends in exactly one place in the series: a chapter of a video, merged into another topic, or left in reference with a reason. Every topic also ends in exactly one place in the digest: a digest chapter, or a leftOut group.
+Every topic ends in exactly one place in the digest: a digest chapter, or a leftOut group. With the full series, every topic also ends in exactly one place in the series: a chapter of a video, merged into another topic, or left in reference with a reason.

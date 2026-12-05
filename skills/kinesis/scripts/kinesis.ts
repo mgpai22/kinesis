@@ -1763,8 +1763,8 @@ const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>; native Windo
 '<skill>\\scripts\\kinesis.ts' <command> in PowerShell, "<skill>\\scripts\\kinesis.cmd" <command> in cmd)
   help
   doctor [--install]
-  discover <subject> [--repo PATH [--exclude a/b,c]] [--merge] [--check] [--map]
-  series <subject> [--check]
+  discover <subject> [--repo PATH|URL|owner/repo [--exclude a/b,c] [--refresh]] [--merge] [--check] [--map]
+  series <subject> [--audience user|power-user|contributor --said "…"] [--full] [--check]
   init <slug|workdir> --title "Title" [--plain] [--subject S (--topic ID | --video ID)]
   intake <slug> [request ("…" | --file F) [--draft] [--force] | answer <id> --q <version> ("…" | --file F)] [--check]
   plan <slug> [show <id> | add <id> --title T --question Q [--depth D] [--after ID|--before ID|--first]
@@ -1794,10 +1794,15 @@ Switches (--force, --prune, --skip-audit, …) take no value. --skip-audit skips
 Storyboard music: { enabled, volume, seed, mood, file }. Moods: calm, curious, tense, resolve; a chapter
 "mood" overrides music.mood. seed defaults to a hash of the slug. file plays your own track instead.
 Every command accepts --out DIR and a work directory instead of a slug.
-Dossiers live under <root>/_subjects/<subject>: discover writes source.json and discover-prompt.md there,
---check checks dossier.json and writes discover-report.json, --map lists its topics by area. series writes
-series-prompt.md and, with --check, checks series.json and writes series-report.json. init --subject S --topic ID
-needs a passing, current discover check; --video ID also needs a passing, current series check. Both write work/topic.md.
+Dossiers live under <root>/_subjects/<subject>. discover --repo records source.json and writes inventory.json,
+areas.json and one reader prompt per area in prompts/; readers write parts/<area>.json. A git URL or owner/repo is
+cloned once into KINESIS_REPOS (else $XDG_CACHE_HOME/kinesis/repos, else ~/.cache/kinesis/repos) and reused;
+--refresh fetches it. --merge joins the parts into dossier.json, keeping project entries; --check checks it against
+the recorded commit and writes discover-report.json; --map lists its topics by area. series --audience records the
+user's choice in audience.json; series writes series-prompt.md for the digest (--full: the full series too), and
+--check checks series.json and writes series-report.json. init --subject S --topic ID needs a discover check that
+still covers the current files and commit; --video ID also needs such a series check. Both write work/topic.md.
+final records the published path in the subject's made.json.
 Output root: --out, then KINESIS_OUT, then ~/Videos/kinesis.
 KINESIS_JOBS sets worker count. Default style: 3blue. --plain selects plain.
 final takes no partial flags (--only, --no-stitch, --skip-audit, --no-check) and publishes only

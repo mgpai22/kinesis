@@ -19,7 +19,7 @@ import { checkIntake, profileHash, questionHash, stagePrompt, FILES as INTAKE, t
 import { entryBrief, fromStoryboard, insertAt, planGate, planRows, stamp, syncStoryboard, unclaimed, validatePlan,
   type PlanEntry, type PlanFile, type RawChapter, type RawStoryboard, type Where } from './src/plan.ts';
 import { DEVICE, idProblem } from './src/ids.ts';
-import { areaPrompt, checkDossier, discoverPrompt, excludeList, splitAreas, dossierHash, inventory, mergeParts, repoCommit, repoRoot, subjectDir, type Cite, type Dossier, type DossierResult, type Source } from './src/dossier.ts';
+import { areaPrompt, checkDossier, discoverPrompt, excludeList, splitAreas, dossierHash, inventory, mergeParts, plural, repoCommit, repoRoot, subjectDir, type Cite, type Dossier, type DossierResult, type Source } from './src/dossier.ts';
 import { AUDIENCES, checkSeries, DIGEST_ID, formatSeries, readAudience, type Audience, seriesHash, seriesPrompt, type Series, type SeriesResult, type Video } from './src/series.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
 import { launchChromium } from './src/browser.ts';
@@ -903,10 +903,10 @@ function cmdDiscover(pos: string[], o: Options) {
   const subject = subjectOf(pos[1]), dir = subjectFolder(subject), repoArg = option(o, 'repo');
   if (repoArg === undefined && !lexists(path.join(dir, 'source.json'))) die(`no repository recorded for ${subject}. ${discoverStart(subject)}`);
   if (o.merge) {
-    try {
-      const { parts, file } = mergeParts(dir);
-      log(`merged ${parts} parts into ${file}`);
-    } catch (e) { die(`discover --merge: ${e instanceof Error ? e.message : String(e)}`); }
+    let merged;
+    try { merged = mergeParts(dir); } catch (e) { die(`discover --merge refused; dossier.json is unchanged:\n${e instanceof Error ? e.message : String(e)}`); }
+    putFile(path.join(dir, 'dossier.json'), merged.json);
+    log(`merged ${plural(merged.parts, 'part')} into ${path.join(dir, 'dossier.json')}, keeping ${plural(merged.kept, 'project entry', 'project entries')} from the previous dossier`);
     if (!o.check && !o.map) return;
   }
   if (o.check) {
@@ -953,7 +953,7 @@ function cmdDiscover(pos: string[], o: Options) {
   fs.mkdirSync(under(dir, 'parts'), { recursive: true });
   putFile(path.join(dir, 'areas.json'), JSON.stringify(areas, null, 2));
   for (const area of areas) putFile(path.join(promptDir, `${area.id}.md`), areaPrompt(base, area, dir));
-  log(`inventory: ${units.length} units (${units.filter(u => u.kind === 'folder').length} folders, ${units.filter(u => u.kind === 'docs').length} docs pages) in ${areas.length} areas`);
+  log(`inventory: ${plural(units.length, 'unit')} (${plural(units.filter(u => u.kind === 'folder').length, 'folder')}, ${plural(units.filter(u => u.kind === 'docs').length, 'docs page')}) in ${plural(areas.length, 'area')}`);
   log(`give each file in ${promptDir} to its own fresh-context subagent, then run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}`);
   for (const area of areas) console.log(path.join(promptDir, `${area.id}.md`));
 }

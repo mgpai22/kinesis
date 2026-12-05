@@ -201,24 +201,106 @@ You may read any file in the repository; the units only say what your catalog mu
 `;
 }
 
-// Joins parts/<area>.json, each a partial dossier written by one area's subagent, into dossier.json.
-export function mergeParts(dir: string): { parts: number; file: string } {
-  const partsDir = path.join(dir, 'parts');
-  const names = fs.existsSync(partsDir) ? fs.readdirSync(partsDir).filter(n => n.endsWith('.json')).sort() : [];
-  if (!names.length) throw new Error(`no parts/*.json in ${dir}`);
-  const lists = ['weight', 'claims', 'distinctions', 'topics', 'catalog', 'questions'] as const;
-  const merged: Record<string, unknown[]> = Object.fromEntries(lists.map(k => [k, []]));
-  const summaries: string[] = [];
-  for (const name of names) {
-    const part = JSON.parse(fs.readFileSync(path.join(partsDir, name), 'utf8')) as Record<string, unknown>;
-    for (const k of lists) if (Array.isArray(part[k])) merged[k]!.push(...part[k]);
-    if (nonempty(part.summary)) summaries.push(part.summary);
+const LISTS = ['weight', 'claims', 'distinctions', 'topics', 'catalog', 'questions'] as const;
+const FENCED = /^\s*```[\w-]*[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```\s*$/;
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// The areas discover wrote, or the reason they cannot be read.
+export function readAreas(dir: string, reasons: string[]): Area[] | null {
+  const file = path.join(dir, 'areas.json'), read = readJSONFile(file, reasons);
+  if (!read.ok) return null;
+  if (!Array.isArray(read.data) || !read.data.every(a => record(a) && nonempty(a.id) && Array.isArray(a.units) && a.units.every(nonempty))) {
+    reasons.push(`${file} must be an array of { id, units }; rerun discover with --repo.`);
+    return null;
   }
+  return read.data as Area[];
+}
+
+// What is wrong with one reader's part: its lists, its id prefix, its topic areas and its catalog units.
+function partProblems(part: unknown, area: Area): string[] {
+  if (!record(part)) return ['must be a JSON object'];
+  const problems: string[] = [];
+  if (!nonempty(part.summary)) problems.push('summary must be a non-empty string');
+  for (const k of LISTS) if (!Array.isArray(part[k])) problems.push(`${k} must be an array`);
+  if (problems.length) return problems;
+  const prefix = `${area.id}-`, units = new Set(area.units), seenUnits = new Set<string>();
+  for (const k of ['claims', 'distinctions', 'topics'] as const) {
+    const ids = new Set<string>();
+    for (const [i, item] of (part[k] as unknown[]).entries()) {
+      const id = record(item) ? item.id : undefined;
+      if (typeof id !== 'string' || !ID.test(id) || !id.startsWith(prefix)) problems.push(`${k}[${i}].id ${JSON.stringify(id)} must match ${ID} and start with "${prefix}"`);
+      else if (ids.has(id)) problems.push(`${k} repeats the id ${id}`);
+      else ids.add(id);
+      if (k === 'topics' && record(item) && item.area !== area.id) problems.push(`topic ${String(id)}.area must be "${area.id}"`);
+    }
+  }
+  for (const [i, entry] of (part.catalog as unknown[]).entries()) {
+    const unit = record(entry) ? entry.unit : undefined;
+    if (typeof unit !== 'string' || !units.has(unit)) problems.push(`catalog[${i}].unit ${JSON.stringify(unit)} is not a unit of area ${area.id}`);
+    else if (seenUnits.has(unit)) problems.push(`catalog has two entries for ${unit}`);
+    else seenUnits.add(unit);
+  }
+  if (!(part.questions as unknown[]).every(nonempty)) problems.push('questions must be non-empty strings');
+  return problems;
+}
+
+// Joins parts/<area>.json, one per area of areas.json, into the text of a new dossier.json. Every part must be present
+// and well formed (fences around the JSON are dropped), and the error names each failing part. Entries of the current
+// dossier.json that no area owns are kept: the main agent's project topics, claims, distinctions and weight rows, and
+// its questions. Nothing is written here; the caller replaces dossier.json.
+// ponytail: a question is owned by no area, so one a rerun reader dropped stays; give questions ids if that matters.
+export function mergeParts(dir: string): { parts: number; kept: number; json: string } {
+  const reasons: string[] = [], areas = readAreas(dir, reasons);
+  if (!areas) throw new Error(reasons.join(' '));
+  const partsDir = path.join(dir, 'parts'), ids = areas.map(a => a.id);
+  const names = fs.existsSync(partsDir) ? fs.readdirSync(partsDir).filter(n => n.endsWith('.json')) : [];
+  const missing = ids.filter(id => !names.includes(`${id}.json`)), stray = names.filter(n => !ids.includes(n.slice(0, -5)));
+  if (missing.length) reasons.push(`no part for ${missing.map(id => `parts/${id}.json`).join(', ')}; run the reader for each`);
+  if (stray.length) reasons.push(`${stray.map(n => `parts/${n}`).join(', ')} names no area in areas.json; remove it`);
+  const merged: Record<(typeof LISTS)[number], unknown[]> = { weight: [], claims: [], distinctions: [], topics: [], catalog: [], questions: [] };
+  const summaries: string[] = [];
+  for (const area of areas) {
+    const file = path.join(partsDir, `${area.id}.json`), at = `parts/${area.id}.json`;
+    if (missing.includes(area.id)) continue;
+    if (!fs.lstatSync(file).isFile()) { reasons.push(`${at} is not a regular file`); continue; }
+    const text = fs.readFileSync(file, 'utf8');
+    let part: unknown;
+    try { part = JSON.parse(FENCED.exec(text)?.[1] ?? text); } catch (e) { reasons.push(`${at}: ${e instanceof Error ? e.message : String(e)}`); continue; }
+    const problems = partProblems(part, area);
+    if (problems.length) { reasons.push(`${at}: ${problems.join('; ')}`); continue; }
+    const p = part as Record<string, unknown[]> & { summary: string };
+    for (const k of LISTS) merged[k].push(...p[k]!);
+    summaries.push(p.summary);
+  }
+  if (reasons.length) throw new Error(reasons.join('\n'));
   const file = path.join(dir, 'dossier.json');
-  const old = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown> : {};
+  let old: Record<string, unknown> = {};
+  if (fs.readdirSync(dir).includes('dossier.json')) {
+    const read = readJSONFile(file, reasons);
+    if (!read.ok || !record(read.data)) throw new Error(`${reasons.join(' ') || 'dossier.json must hold a JSON object'}; fix or remove it, then merge again`);
+    old = read.data;
+  }
+  const owned = (id: unknown) => typeof id === 'string' && ids.some(a => id.startsWith(`${a}-`));
+  const list = (k: string) => Array.isArray(old[k]) ? old[k] as unknown[] : [];
+  const kept = {
+    claims: list('claims').filter(c => record(c) && !owned(c.id)),
+    distinctions: list('distinctions').filter(d => record(d) && !owned(d.id)),
+    topics: list('topics').filter(t => record(t) && !ids.includes(t.area as string)),
+    weight: list('weight').filter(w => record(w) && w.area === PROJECT_AREA),
+    questions: list('questions').filter(q => nonempty(q) && !merged.questions.includes(q)),
+  };
+  for (const k of ['claims', 'distinctions', 'topics', 'weight', 'questions'] as const) merged[k].push(...kept[k]);
+  for (const k of ['claims', 'distinctions', 'topics'] as const) {
+    const seen = new Set<string>();
+    for (const item of merged[k] as Record<string, unknown>[]) {
+      if (seen.has(item.id as string)) reasons.push(`${k} id ${String(item.id)} appears twice in the merged dossier; rename one`);
+      seen.add(item.id as string);
+    }
+  }
+  if (reasons.length) throw new Error(reasons.join('\n'));
   const summary = nonempty(old.summary) ? old.summary : summaries.join('\n\n');
-  fs.writeFileSync(file, JSON.stringify({ subject: path.basename(path.resolve(dir)), summary, ...merged }, null, 2));
-  return { parts: names.length, file };
+  const json = JSON.stringify({ subject: path.basename(path.resolve(dir)), summary, ...merged }, null, 2);
+  return { parts: areas.length, kept: Object.values(kept).reduce((n, l) => n + l.length, 0), json };
 }
 
 export function dossierHash(dir: string): string {
@@ -349,9 +431,9 @@ function idList(value: unknown, at: string, claimIds: Map<string, string>, reaso
 // Every inventory unit needs exactly one catalog entry, so a dossier cannot pass on the few areas its writer happened to read.
 function checkCatalog(dir: string, catalog: unknown, topicIds: Set<string>, result: DossierResult) {
   const reasons = result.reasons, file = path.join(dir, 'inventory.json');
-  if (!fs.existsSync(file)) return;
   const read = readJSONFile(file, reasons);
-  if (!read.ok || !Array.isArray(read.data)) return void reasons.push(`${file} must be an array of units; rerun discover --repo.`);
+  if (!read.ok) return;
+  if (!Array.isArray(read.data)) return void reasons.push(`${file} must be an array of units; rerun discover with --repo.`);
   const units = new Set(read.data.map(u => (record(u) ? u.id : undefined)).filter(nonempty));
   result.units = units.size;
   if (!Array.isArray(catalog)) return void reasons.push(`catalog must be an array with one entry per unit in ${file}.`);
@@ -397,6 +479,9 @@ export function checkDossier(dir: string): DossierResult {
   if (!nonempty(data.summary)) reasons.push('summary must be a non-empty string.');
   const cites: CiteAt[] = [];
   const cite = (value: unknown, at: string) => { const c = citeShape(value, at, reasons); if (c) cites.push(c); };
+  // Every id starts with its owner, an area of areas.json or project, and a dash, so a merge knows whose entry it is.
+  const owners = [...(readAreas(dir, reasons)?.map(a => a.id) ?? []), PROJECT_AREA];
+  const unowned = (id: string, at: string) => { if (!owners.some(a => id.startsWith(`${a}-`))) reasons.push(`${at}: id must start with an area id and a dash (${owners.join(', ')}).`); };
 
   const claimIds = new Map<string, string>();
   if (!Array.isArray(data.claims)) reasons.push('claims must be an array.');
@@ -412,6 +497,7 @@ export function checkDossier(dir: string): DossierResult {
       else {
         at = `claim ${claim.id}`;
         if (claimIds.has(claim.id)) reasons.push(`${at}: id repeats a previous claim.`);
+        unowned(claim.id, at);
       }
       if (!nonempty(claim.text)) reasons.push(`${at}.text must be a non-empty string.`);
       const status = claim.status;
@@ -453,11 +539,19 @@ export function checkDossier(dir: string): DossierResult {
   else {
     result.distinctions = data.distinctions.length;
     if (data.distinctions.length < 3) reasons.push(`distinctions has ${data.distinctions.length} entries; need at least 3.`);
+    const distinctionIds = new Set<string>();
     for (const [i, item] of data.distinctions.entries()) {
-      const at = record(item) && nonempty(item.id) ? `distinction ${item.id}` : `distinctions[${i}]`;
+      let at = `distinctions[${i}]`;
       if (!record(item)) {
         reasons.push(`${at} must be an object.`);
         continue;
+      }
+      if (typeof item.id !== 'string' || !ID.test(item.id)) reasons.push(`${at}.id ${JSON.stringify(item.id)} must match ${ID}.`);
+      else {
+        at = `distinction ${item.id}`;
+        if (distinctionIds.has(item.id)) reasons.push(`${at}: id repeats a previous distinction.`);
+        distinctionIds.add(item.id);
+        unowned(item.id, at);
       }
       for (const field of DISTINCTION_FIELDS) if (!nonempty(item[field])) reasons.push(`${at}.${field} must be a non-empty string.`);
       const ids = idList(item.claims, at, claimIds, reasons);
@@ -469,6 +563,7 @@ export function checkDossier(dir: string): DossierResult {
 
   const kindCounts = new Map<string, number>(TOPIC_KINDS.map(kind => [kind, 0]));
   const seen = new Set<string>(), areas = new Set<string>();
+  let projectTopics = 0;
   if (!Array.isArray(data.topics)) reasons.push('topics must be an array.');
   else {
     result.topics = data.topics.length;
@@ -491,12 +586,18 @@ export function checkDossier(dir: string): DossierResult {
       else kindCounts.set(kind, count + 1);
       if (typeof topic.status !== 'string' || !TOPIC_STATUSES.includes(topic.status)) reasons.push(`${at}.status must be one of ${TOPIC_STATUSES.join(', ')}.`);
       for (const field of TOPIC_FIELDS) if (!nonempty(topic[field])) reasons.push(`${at}.${field} must be a non-empty string.`);
-      if (nonempty(topic.area)) areas.add(topic.area);
+      if (nonempty(topic.area)) {
+        areas.add(topic.area);
+        if (topic.area === PROJECT_AREA) projectTopics++;
+        if (!owners.includes(topic.area)) reasons.push(`${at}.area ${JSON.stringify(topic.area)} must be an area of areas.json or "${PROJECT_AREA}".`);
+        else if (typeof topic.id === 'string' && !topic.id.startsWith(`${topic.area}-`)) reasons.push(`${at}.id must start with "${topic.area}-".`);
+      }
       if (idList(topic.claims, at, claimIds, reasons).length === 0) reasons.push(`${at} must link at least one existing claim.`);
     }
     for (const kind of ['start', 'howto', 'inside'] as const) {
       if (!kindCounts.get(kind)) reasons.push(`topics need at least one of kind ${kind}.`);
     }
+    if (!projectTopics) reasons.push(`topics need at least one with area "${PROJECT_AREA}": the whole project, which the main agent adds after the merge.`);
   }
   result.kinds = TOPIC_KINDS.map(kind => `${kind} ${kindCounts.get(kind) ?? 0}`).join(', ');
   result.areas = areas.size;
@@ -560,6 +661,32 @@ if (import.meta.main) {
     fs.writeFileSync(path.join(subject, 'dossier.json'), JSON.stringify({ subject: 'subj', claims: cites.map(([id, p, line, quote]) => ({ id, text: 't', status: 'code-only', code: { path: p, line, quote } })) }));
     const failing = checkDossier(subject).reasons.flatMap(r => r.match(/^claim (\w+)\.code/)?.[1] ?? []);
     assert.deepEqual(failing, ['near', 'span', 'untracked', 'edit', 'link']);
+    // Merge: every area needs a valid part, fences are dropped, each broken part is named, and the current dossier's
+    // project entries survive while the parts' own entries are replaced.
+    const partsDir = path.join(subject, 'parts'), writePart = (name: string, data: unknown) => fs.writeFileSync(path.join(partsDir, name), typeof data === 'string' ? data : JSON.stringify(data));
+    const part = (area: string, unit: string, extra: object = {}) => ({ summary: `${area} summary`, weight: [], claims: [{ id: `${area}-c` }], distinctions: [], topics: [{ id: `${area}-t`, area }], catalog: [{ unit }], questions: [`${area}?`], ...extra });
+    fs.mkdirSync(partsDir);
+    fs.writeFileSync(path.join(subject, 'areas.json'), JSON.stringify([{ id: 'one', units: ['lib'] }, { id: 'two', units: ['README.md'] }]));
+    writePart('one.json', part('one', 'lib'));
+    assert.throws(() => mergeParts(subject), /no part for parts\/two\.json/);
+    writePart('two.json', `\`\`\`json\n${JSON.stringify(part('two', 'README.md'))}\n\`\`\`\n`);
+    fs.writeFileSync(path.join(subject, 'dossier.json'), JSON.stringify({ summary: 'S', claims: [{ id: 'project-c' }, { id: 'one-old' }], distinctions: [],
+      topics: [{ id: 'project-t', area: PROJECT_AREA }, { id: 'one-old', area: 'one' }], weight: [{ area: PROJECT_AREA }, { area: 'lib' }], questions: ['one?', 'mine?'] }));
+    const merged = JSON.parse(mergeParts(subject).json) as Dossier;
+    assert.deepEqual([merged.summary, merged.topics.map(t => t.id), merged.claims.map(c => c.id), merged.weight.length, merged.questions],
+      ['S', ['one-t', 'two-t', 'project-t'], ['one-c', 'two-c', 'project-c'], 1, ['one?', 'two?', 'mine?']]);
+    writePart('one.json', '{"summary":');
+    writePart('two.json', part('two', 'README.md', { claims: 5 }));
+    writePart('three.json', part('three', 'lib'));
+    assert.throws(() => mergeParts(subject), (e: Error) => /parts\/one\.json: /.test(e.message) && /parts\/two\.json: claims must be an array/.test(e.message) && /parts\/three\.json names no area/.test(e.message));
+    fs.rmSync(path.join(partsDir, 'three.json'));
+    writePart('one.json', part('one', 'README.md', { topics: [{ id: 'x-t', area: 'two' }] }));
+    writePart('two.json', part('two', 'README.md'));
+    assert.throws(() => mergeParts(subject), (e: Error) => /catalog\[0\]\.unit "README.md" is not a unit of area one/.test(e.message) && /topics\[0\]\.id "x-t" .* start with "one-"/.test(e.message));
+    // The check needs the inventory, unique distinction ids, owned ids, known topic areas and a project topic.
+    fs.writeFileSync(path.join(subject, 'dossier.json'), JSON.stringify({ ...merged, distinctions: [{ id: 'one-d' }, { id: 'one-d' }, {}], topics: [{ id: 'zzz-t', area: 'zzz' }] }));
+    const reasons = checkDossier(subject).reasons.join('\n');
+    for (const r of [/Missing .*inventory\.json/, /distinction one-d: id repeats/, /distinctions\[2\]\.id undefined must match/, /topic zzz-t\.area "zzz" must be an area/, /at least one with area "project"/]) assert.match(reasons, r);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   console.log('dossier ok');
 }

@@ -614,6 +614,21 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
     fs.rmSync(subjectFile('sub', 'dossier.json'));
   }
 }
+// --merge refuses a linked dossier.json and leaves it alone, refuses missing parts, and writes through putFile.
+{
+  const victim = path.join(root, 'merge-victim.txt'), dossier = subjectFile('sub', 'dossier.json');
+  fails(discover('sub', '--merge'), 'no part for parts/all\\.json', 'merge without parts');
+  const [area] = JSON.parse(fs.readFileSync(subjectFile('sub', 'areas.json'), 'utf8')) as { id: string; units: string[] }[];
+  assert.equal(area!.id, 'all');
+  fs.writeFileSync(subjectFile('sub', 'parts', 'all.json'), JSON.stringify({ summary: 'S', weight: [], claims: [], distinctions: [], topics: [], catalog: area!.units.map(unit => ({ unit })), questions: [] }));
+  if (plant(victim, dossier)) {
+    fails(discover('sub', '--merge'), 'not a regular file', 'merge over a linked dossier.json');
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'victim', 'merge wrote through a linked dossier.json');
+    fs.rmSync(dossier);
+  }
+  ok(discover('sub', '--merge'), 'merge');
+  assert.equal(JSON.parse(fs.readFileSync(dossier, 'utf8')).summary, 'S');
+}
 // --draft is kept when the same request is repeated, and reset by --force unless --draft is given again.
 {
   const work = path.join(root, 'draft', 'work'), draft = () => JSON.parse(fs.readFileSync(path.join(work, 'intake.json'), 'utf8')).draft;

@@ -88,6 +88,8 @@ const SCP_ORIGIN = /^([\w.-]+)@([\w.-]+):(.+)$/, GITHUB_REPO = /^[A-Za-z0-9][\w-
 export function originOf(arg: string): { url: string; name: string } | null {
   let url: string, host: string, repoPath: string;
   const scp = SCP_ORIGIN.exec(arg);
+  // A query string or fragment can carry a token, as userinfo can: both are refused, and never logged or saved.
+  if (/[?#]/.test(arg) && (/^[a-z]+:\/\//i.test(arg) || SCP_ORIGIN.test(arg))) throw new Error('the URL has a query string or fragment; use the plain repository URL');
   if (/^(?:https?|ssh|git|file):\/\//i.test(arg)) {
     let u: URL;
     try { u = new URL(arg); } catch { throw new Error('the value is not a valid URL'); }

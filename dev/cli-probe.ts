@@ -793,6 +793,10 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   const cred = run(['discover', 'cred', '--repo', 'https://user:tok3n@example.invalid/a/b.git', '--out', subjects], { env });
   fails(cred, 'carries credentials', 'a URL with credentials');
   assert.doesNotMatch(cred.stdout + cred.stderr, /tok3n/);
+  const query = run(['discover', 'query', '--repo', 'https://example.invalid/a/b.git?access_token=tok3n', '--out', subjects], { env });
+  fails(query, 'query string or fragment', 'a URL with a query token');
+  assert.doesNotMatch(query.stdout + query.stderr, /tok3n/);
+  assert.equal(fs.existsSync(subjectFile('query')), false, 'a refused URL created its subject folder');
   assert.equal(fs.existsSync(subjectFile('cred')), false, 'a refused URL created its subject folder');
   const rewriteHome = path.join(root, 'rewrite-home');
   fs.mkdirSync(rewriteHome);

@@ -4,6 +4,7 @@
 // Usage: bun dev/cli-probe.ts
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -468,6 +469,23 @@ for (const enabled of [false, true]) {
     ok(cli('plan', work, 'sync', '--prune'), 'sync with a linked scene');
     assert.deepEqual(fs.readFileSync(f('scenes/alias.html')), starter, 'sync pruned a scene a kept chapter uses');
   }
+}
+// final publishes nothing when a scene changes after its clip renders: the storyboard pass would show the new scene.
+{
+  const { work } = project('final-scene', [{ id: 'c1', narration: '{pause}' }], { music: { enabled: false, volume: 0 } });
+  fs.writeFileSync(path.join(work, 'terms.json'), JSON.stringify({ narrationHash: narrationHash({ chapters: [{ id: 'c1', text: '{pause}' }] } as Storyboard), terms: [], properNouns: [] }));
+  const meta = path.join(work, 'final', 'clips', 'c1.meta.json'), args = ['final', work, '--keep', '--fps', '2'];
+  const child = process.platform === 'win32'
+    ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${[`${CLI}.cmd`, ...args].map(a => `"${a}"`).join(' ')}"`], { windowsVerbatimArguments: true })
+    : spawn('sh', [CLI, ...args]);
+  let err = '';
+  child.stderr.on('data', d => (err += d));
+  const code = once(child, 'close').then(([c]) => (c as number | null) ?? 1);
+  while (!fs.existsSync(meta) && child.exitCode === null) await Bun.sleep(5);
+  fs.appendFileSync(path.join(work, 'scenes', '01-hook.html'), '<!-- edited after the clip rendered -->');
+  assert.equal(await code, 1, err);
+  assert.match(err, /scenes\/ or runtime\/ changed while final ran/);
+  assert.deepEqual(fs.readdirSync(path.dirname(work)).filter(f => f.endsWith('.mp4')), [], 'final published after a scene changed');
 }
 fs.rmSync(root, { recursive: true, force: true });
 console.log('cli-probe ok');

@@ -1280,6 +1280,22 @@ function inputsSnapshot(work: string) {
   for (const f of GATED) { h.update(f); try { h.update(fs.readFileSync(path.join(work, f))); } catch { h.update('\0missing'); } h.update('\0'); }
   return h.digest('hex');
 }
+// The files a scene page loads from work/: everything in scenes/ and runtime/. final renders the clips and the
+// storyboard thumbnails in two passes, so it refuses to publish when these change between them.
+function sceneInputs(work: string) {
+  const h = createHash('sha1');
+  for (const dir of ['scenes', 'runtime']) {
+    const root = path.join(work, dir);
+    if (!fs.existsSync(root)) continue;
+    for (const e of fs.readdirSync(root, { recursive: true, encoding: 'utf8' }).sort()) {
+      const f = path.join(root, e), st = fs.statSync(f, { throwIfNoEntry: false });
+      h.update(`${dir}/${e}\0`);
+      if (st?.isFile()) h.update(fs.readFileSync(f));
+      h.update('\0');
+    }
+  }
+  return h.digest('hex');
+}
 const FINAL_FLAGS = ['out', 'fps', 'keep', 'jobs', 'seg', 'force', 'model', 'voice'];
 async function cmdFinal(pos: string[], o: Options) {
   const bad = Object.keys(o).filter(k => !FINAL_FLAGS.includes(k));
@@ -1298,6 +1314,7 @@ async function cmdFinal(pos: string[], o: Options) {
   const unvoiced = T.chs.filter(c => !c.hasAudio && !isSilent(c.text)).map(c => c.id);
   if (unvoiced.length) die(`no take for ${unvoiced.join(', ')}; nothing published`);
   log(`render final: ${prof.w}x${prof.h}@${prof.fps}  ${T.chs.length} chapters  jobs=${jobs}  total ${clock(T.total)}`);
+  const scenes = sceneInputs(work);
   const errors = await renderChapters(work, sb, T, T.chs, prof, outDir, jobs, segSec);
   if (errors.length) die(`scene errors; nothing published:\n${errors.join('\n')}`);
   await stitch(work, sb, 'final', prof, jobs);
@@ -1306,6 +1323,7 @@ async function cmdFinal(pos: string[], o: Options) {
   const unaudited = T.chs.filter(c => !readJSON(path.join(work, 'audit', 'final', `${c.id}.report.json`))).map(c => c.id);
   if (unaudited.length) die(`no audit result for ${unaudited.join(', ')}; nothing published`);
   if (inputsSnapshot(work) !== snap) die(`${GATED.join(', ')} changed while final ran; nothing published. Rerun final.`);
+  if (sceneInputs(work) !== scenes) die('scenes/ or runtime/ changed while final ran, so the video and storyboard may show different scenes; nothing published. Rerun final.');
   publish(work, sb, !!o.keep);
 }
 

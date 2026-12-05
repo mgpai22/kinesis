@@ -13,7 +13,8 @@ export type TopicKind = 'start' | 'howto' | 'inside' | 'why';
 export interface Topic { id: string; kind: TopicKind; area: string; title: string; question: string; example: string; signal: string; claims: string[] }
 export interface CatalogEntry { unit: string; what: string; topics: string[]; measuredBy?: string[]; skip?: string }
 export interface Dossier { subject: string; summary: string; weight: Weight[]; claims: Claim[]; distinctions: Distinction[]; topics: Topic[]; catalog: CatalogEntry[]; questions: string[] }
-export interface Source { repo: string; commit: string; exclude?: string[] }
+// origin: the git URL discover cloned repo from, when --repo named a URL or owner/repo.
+export interface Source { repo: string; commit: string; exclude?: string[]; origin?: string }
 export interface Unit { id: string; kind: 'folder' | 'docs'; files: number; lines: number }
 export interface Area { id: string; units: string[] }
 export interface DossierResult { pass: boolean; stale: boolean; claims: number; verified: number; contradicted: number; distinctions: number; topics: number; kinds: string; areas: number; units: number; covered: number; inputs: string; reasons: string[] }

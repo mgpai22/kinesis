@@ -1,6 +1,7 @@
 // Offline CLI checks on throwaway work dirs: symlinked fixed outputs and runtime dirs, caption display from the
-// current script, moved cues with and without failed-voice pointers, silent drafts, reserved chapter ids, music lint and own track.
-// Needs ffmpeg and Playwright Chromium.
+// current script, moved cues with and without failed-voice pointers, silent drafts, reserved chapter ids, music lint and own track,
+// final's voice check, and discover, series and init on local git repositories (a file:// URL stands in for a remote).
+// Needs ffmpeg, git and Playwright Chromium.
 // Usage: bun dev/cli-probe.ts
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
@@ -8,6 +9,7 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { fishTextHash, takeHash } from '../skills/kinesis/scripts/src/tts.ts';
 import { spokenWords } from '../skills/kinesis/scripts/src/words.ts';
 import type { Storyboard } from '../skills/kinesis/scripts/src/types.ts';
@@ -678,6 +680,31 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
   fs.appendFileSync(path.join(subjectRepo, 'README.md'), 'more\n');
   assert.equal(spawnSync('git', ['-C', subjectRepo, '-c', 'user.name=k', '-c', 'user.email=k@k', '-c', 'commit.gpgsign=false', 'commit', '-qam', 'two']).status, 0);
   fails(init('after-commit', '--subject', 'sub', '--topic', 'all-t1'), 'the dossier for sub has no passing check', 'init after a new commit');
+}
+// --repo takes a git URL: the CLI clones it once into KINESIS_REPOS, reuses that clone without fetching, and fetches
+// again only with --refresh, recording each commit it reads.
+{
+  const bare = path.join(root, 'remote', 'Probe.git'), repos = path.join(root, 'repos'), url = pathToFileURL(bare).href;
+  assert.equal(spawnSync('git', ['clone', '--quiet', '--bare', subjectRepo, bare]).status, 0);
+  const env = { ...process.env, KINESIS_REPOS: repos };
+  const clone = (...args: string[]) => run(['discover', 'cloned', '--repo', url, ...args, '--out', subjects], { env });
+  const commit = () => JSON.parse(fs.readFileSync(subjectFile('cloned', 'source.json'), 'utf8')) as { repo: string; commit: string; origin: string };
+  const first = clone();
+  ok(first, 'discover a git URL');
+  assert.match(first.stdout, /cloning /);
+  assert.deepEqual(fs.readdirSync(repos), ['remote_probe']);
+  assert.deepEqual([commit().repo, commit().origin], [fs.realpathSync(path.join(repos, 'remote_probe')), url]);
+  const before = commit().commit;
+  fs.appendFileSync(path.join(subjectRepo, 'README.md'), 'newer\n');
+  for (const args of [['-c', 'user.name=k', '-c', 'user.email=k@k', '-c', 'commit.gpgsign=false', 'commit', '-qam', 'three'], ['push', '--quiet', bare, 'HEAD:refs/heads/master', 'HEAD:refs/heads/main']]) {
+    assert.equal(spawnSync('git', ['-C', subjectRepo, ...args]).status, 0, args.join(' '));
+  }
+  const again = clone();
+  ok(again, 'discover the same URL again');
+  assert.match(again.stdout, /using the clone/);
+  assert.equal(commit().commit, before, 'a reused clone fetched without --refresh');
+  ok(clone('--refresh'), 'discover --refresh');
+  assert.notEqual(commit().commit, before, '--refresh did not fetch');
 }
 // --draft is kept when the same request is repeated, and reset by --force unless --draft is given again.
 {

@@ -348,9 +348,12 @@ const rootArgs = () => outputRoot ? ['--out', conceptRoot()] : [];
 const subjectFolder = (subject: string) => within(conceptRoot(), subjectDir(conceptRoot(), subject), `subject folder for ${subject}`);
 const discoverStart = (subject: string) => `Run ${cli('discover', subject, '--repo', 'PATH', ...rootArgs())}, give each prompt it prints to its own fresh-context subagent, `
   + `then run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}.`;
-const discoverFix = (subject: string, stale: boolean) => stale
-  ? `Run ${cli('discover', subject, '--repo', readJSON<Source>(path.join(subjectFolder(subject), 'source.json'))?.repo ?? 'PATH', ...rootArgs())} to record the new commit, give each new prompt to its own fresh-context subagent, then run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}.`
-  : `Fix a reader's entries in its parts/<area>.json and run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}; fix project entries in dossier.json and run ${cli('discover', subject, '--check', ...rootArgs())}.`;
+const discoverFix = (subject: string, stale: boolean) => {
+  if (!stale) return `Fix a reader's entries in its parts/<area>.json and run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}; fix project entries in dossier.json and run ${cli('discover', subject, '--check', ...rootArgs())}.`;
+  const source = readJSON<Source>(path.join(subjectFolder(subject), 'source.json'));
+  const rerun = source?.origin ? ['--repo', source.origin, '--refresh'] : ['--repo', source?.repo ?? 'PATH'];
+  return `Run ${cli('discover', subject, ...rerun, ...rootArgs())} to record the new commit, give each new prompt to its own fresh-context subagent, then run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}.`;
+};
 type Chosen = { kind: 'topic'; subject: string; dossier: Dossier; topic: Dossier['topics'][number] }
   | { kind: 'video'; subject: string; dossier: Dossier; video: Video; merged: Merge[] };
 // The dossier, only while its passing check still covers the current subject files and repository HEAD.
@@ -918,6 +921,34 @@ function cmdSeries(pos: string[], o: Options) {
   console.log(file);
   log(`give ${file} to a fresh-context subagent that writes ${seriesFile}, then run ${checkCmd}`);
 }
+// --repo names a folder, a git URL, or GitHub's owner/repo. A URL or owner/repo is cloned once into the repos cache,
+// outside any workspace, and reused as it is; --refresh fetches the remote HEAD and checks it out. Nothing else changes
+// the clone. A folder that exists always wins over owner/repo.
+const GIT_URL = /^(?:(?:https?|ssh|git|file):\/\/|[\w.-]+@[\w.-]+:)/i, GITHUB_REPO = /^[\w.-]+\/[\w.-]+$/;
+function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: string } {
+  if (lexists(path.resolve(arg)) || !(GIT_URL.test(arg) || GITHUB_REPO.test(arg))) return { path: path.resolve(arg) };
+  const origin = GIT_URL.test(arg) ? arg : `https://github.com/${arg}.git`;
+  const name = origin.replace(/\/+$/, '').replace(/\.git$/i, '').split(/[/:]/).filter(Boolean).slice(-2).join('_').toLowerCase().replace(/[^a-z0-9._-]+/g, '_').replace(/^\.+/, '_');
+  const repos = process.env.KINESIS_REPOS || path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'kinesis', 'repos'), clone = path.join(repos, name);
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    if (r.status !== 0) throw new Error(`git ${args.filter(a => a !== '--quiet').join(' ')} failed: ${(r.stderr || r.error?.message || '').trim()}`);
+  };
+  try {
+    if (!lexists(clone)) {
+      // Cloned beside its final name and renamed, so an interrupted clone is never reused.
+      const tmp = path.join(repos, `.${name}.${randomUUID()}.tmp`);
+      fs.mkdirSync(repos, { recursive: true });
+      log(`cloning ${origin} into ${clone}`);
+      try { git('clone', '--quiet', '--', origin, tmp); fs.renameSync(tmp, clone); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    } else if (refresh) {
+      log(`fetching ${origin} into ${clone}`);
+      git('-C', clone, 'fetch', '--quiet', '--', origin, 'HEAD');
+      git('-C', clone, 'checkout', '--quiet', '--detach', 'FETCH_HEAD');
+    } else log(`using the clone in ${clone}; --refresh fetches ${origin} again`);
+  } catch (e) { die(e instanceof Error ? e.message : String(e)); }
+  return { path: clone, origin };
+}
 function cmdDiscover(pos: string[], o: Options) {
   const subject = subjectOf(pos[1]), dir = subjectFolder(subject), repoArg = option(o, 'repo');
   if (repoArg === undefined && !lexists(path.join(dir, 'source.json'))) die(`no repository recorded for ${subject}. ${discoverStart(subject)}`);
@@ -941,7 +972,7 @@ function cmdDiscover(pos: string[], o: Options) {
   const sourceFile = path.join(dir, 'source.json');
   let source: Source;
   if (repoArg !== undefined) {
-    const given = path.resolve(repoArg), repo = repoRoot(given);
+    const { path: given, origin } = sourceRepo(repoArg, !!o.refresh), repo = repoRoot(given);
     if (!repo) die(`--repo ${given} is not in a git repository; discover reads a git repository at its HEAD commit`);
     const commit = repoCommit(repo);
     if (!commit) die(`${repo} has no commit yet; discover reads a git repository at its HEAD commit`);
@@ -950,7 +981,7 @@ function cmdDiscover(pos: string[], o: Options) {
     if (repo !== fs.realpathSync(given)) log(`using the repository root ${repo}; --exclude leaves parts of it out`);
     let exclude: string[] = [];
     try { exclude = excludeList(option(o, 'exclude') ?? ''); } catch (e) { die(e instanceof Error ? e.message : String(e)); }
-    source = { repo, commit, exclude };
+    source = { repo, commit, exclude, ...origin ? { origin } : {} };
     fs.mkdirSync(dir, { recursive: true });
     putFile(sourceFile, JSON.stringify(source, null, 2));
   } else {

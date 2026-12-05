@@ -963,6 +963,12 @@ function cmdDiscover(pos: string[], o: Options) {
   if (o.merge) {
     let merged;
     try { merged = mergeParts(dir); } catch (e) { die(`discover --merge refused; dossier.json is unchanged:\n${e instanceof Error ? e.message : String(e)}`); }
+    // The whole candidate must pass the check before it replaces dossier.json. Only a merge with no project entries yet
+    // (the first) may fall short on the counts and the project topic, which the main agent adds next.
+    const candidate = checkDossier(dir, merged.json);
+    const first = !(JSON.parse(merged.json) as Dossier).topics.some(t => t.area === 'project');
+    const blocking = candidate.reasons.filter(r => !(first && candidate.shortfall.includes(r)));
+    if (blocking.length) die(`discover --merge refused; dossier.json is unchanged:\n${blocking.join('\n')}`);
     putFile(path.join(dir, 'dossier.json'), merged.json);
     log(`merged ${plural(merged.parts, 'part')} into ${path.join(dir, 'dossier.json')}, keeping ${plural(merged.kept, 'project entry', 'project entries')} from the previous dossier`);
     if (!o.check && !o.map) return;

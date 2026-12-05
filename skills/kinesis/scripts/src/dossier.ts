@@ -18,7 +18,8 @@ export interface Dossier { subject: string; summary: string; weight: Weight[]; c
 export interface Source { repo: string; commit: string; exclude?: string[]; origin?: string }
 export interface Unit { id: string; kind: 'folder' | 'docs'; files: number; lines: number }
 export interface Area { id: string; units: string[] }
-export interface DossierResult { pass: boolean; stale: boolean; claims: number; verified: number; contradicted: number; distinctions: number; topics: number; kinds: string; areas: number; units: number; covered: number; inputs: string; reasons: string[] }
+// shortfall: the reasons that only say the dossier has too few entries, which the main agent's project entries fill.
+export interface DossierResult { pass: boolean; stale: boolean; claims: number; verified: number; contradicted: number; distinctions: number; topics: number; kinds: string; areas: number; units: number; covered: number; inputs: string; reasons: string[]; shortfall: string[] }
 
 const DOSSIER_SHAPE = `interface Cite { path: string; line: number; quote: string }
 type ClaimStatus = 'verified' | 'docs-only' | 'code-only' | 'contradicted';
@@ -503,8 +504,10 @@ function checkCatalog(dir: string, catalog: unknown, topicIds: Set<string>, resu
   if (missing.length) reasons.push(`catalog leaves ${missing.length} of ${units.size} units unaccounted for: ${missing.slice(0, 40).join(', ')}${missing.length > 40 ? ', ...' : ''}`);
 }
 
-export function checkDossier(dir: string): DossierResult {
-  const result: DossierResult = { pass: false, stale: false, claims: 0, verified: 0, contradicted: 0, distinctions: 0, topics: 0, kinds: '', areas: 0, units: 0, covered: 0, inputs: subjectInputs(dir, DOSSIER_INPUTS), reasons: [] };
+// Checks dossier.json, or candidate, the text a merge would write, against the subject's source and inventory.
+export function checkDossier(dir: string, candidate?: string): DossierResult {
+  const result: DossierResult = { pass: false, stale: false, claims: 0, verified: 0, contradicted: 0, distinctions: 0, topics: 0, kinds: '', areas: 0, units: 0, covered: 0, inputs: subjectInputs(dir, DOSSIER_INPUTS), reasons: [], shortfall: [] };
+  const short = (reason: string) => { result.reasons.push(reason); result.shortfall.push(reason); };
   const reasons = result.reasons;
   const source = readSource(dir, reasons);
   if (source) {
@@ -514,7 +517,7 @@ export function checkDossier(dir: string): DossierResult {
       reasons.push(`Dossier is stale: ${source.repo} is at ${now ?? 'no readable commit'}, not ${source.commit}. Rerun discover with --repo ${JSON.stringify(source.repo)} to record the new commit.`);
     }
   }
-  const read = readJSONFile(path.join(dir, 'dossier.json'), reasons);
+  const read = candidate === undefined ? readJSONFile(path.join(dir, 'dossier.json'), reasons) : { ok: true as const, data: JSON.parse(candidate) as unknown };
   if (!read.ok) return result;
   const data = read.data;
   if (!record(data)) {
@@ -566,7 +569,7 @@ export function checkDossier(dir: string): DossierResult {
 
   if (!Array.isArray(data.weight)) reasons.push('weight must be an array.');
   else {
-    if (data.weight.length < 3) reasons.push(`weight has ${data.weight.length} rows; need at least 3.`);
+    if (data.weight.length < 3) short(`weight has ${data.weight.length} rows; need at least 3.`);
     for (const [i, row] of data.weight.entries()) {
       const at = `weight[${i}]`;
       if (!record(row)) {
@@ -585,7 +588,7 @@ export function checkDossier(dir: string): DossierResult {
   if (!Array.isArray(data.distinctions)) reasons.push('distinctions must be an array.');
   else {
     result.distinctions = data.distinctions.length;
-    if (data.distinctions.length < 3) reasons.push(`distinctions has ${data.distinctions.length} entries; need at least 3.`);
+    if (data.distinctions.length < 3) short(`distinctions has ${data.distinctions.length} entries; need at least 3.`);
     const distinctionIds = new Set<string>();
     for (const [i, item] of data.distinctions.entries()) {
       let at = `distinctions[${i}]`;
@@ -614,7 +617,7 @@ export function checkDossier(dir: string): DossierResult {
   if (!Array.isArray(data.topics)) reasons.push('topics must be an array.');
   else {
     result.topics = data.topics.length;
-    if (data.topics.length < 5) reasons.push(`topics has ${data.topics.length} entries; need at least 5.`);
+    if (data.topics.length < 5) short(`topics has ${data.topics.length} entries; need at least 5.`);
     for (const [i, topic] of data.topics.entries()) {
       let at = `topics[${i}]`;
       if (!record(topic)) {
@@ -641,9 +644,9 @@ export function checkDossier(dir: string): DossierResult {
       if (idList(topic.claims, at, claimIds, reasons).length === 0) reasons.push(`${at} must link at least one existing claim.`);
     }
     for (const kind of ['start', 'howto', 'inside'] as const) {
-      if (!kindCounts.get(kind)) reasons.push(`topics need at least one of kind ${kind}.`);
+      if (!kindCounts.get(kind)) short(`topics need at least one of kind ${kind}.`);
     }
-    if (!projectTopics) reasons.push(`topics need at least one with area "${PROJECT_AREA}": the whole project, which the main agent adds after the merge.`);
+    if (!projectTopics) short(`topics need at least one with area "${PROJECT_AREA}": the whole project, which the main agent adds after the merge.`);
   }
   result.kinds = TOPIC_KINDS.map(kind => `${kind} ${kindCounts.get(kind) ?? 0}`).join(', ');
   result.areas = areas.size;
@@ -651,7 +654,7 @@ export function checkDossier(dir: string): DossierResult {
 
   if (!Array.isArray(data.questions)) reasons.push('questions must be an array.');
   else {
-    if (data.questions.length < 3) reasons.push(`questions has ${data.questions.length} entries; need at least 3.`);
+    if (data.questions.length < 3) short(`questions has ${data.questions.length} entries; need at least 3.`);
     for (const [i, question] of data.questions.entries()) if (!nonempty(question)) reasons.push(`questions[${i}] must be a non-empty string.`);
   }
 

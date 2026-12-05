@@ -617,20 +617,39 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
     fs.rmSync(subjectFile('sub', 'dossier.json'));
   }
 }
-// --merge refuses a linked dossier.json and leaves it alone, refuses missing parts, and writes through putFile.
+// A complete dossier for subject sub: one reader part for its area all, plus the main agent's project topic.
+const claim = (id: string, line: number, quote: string) => ({ id, text: 't', status: 'code-only', code: { path: 'src/a.ts', line, quote } });
+const topic = (id: string, kind: string, area = 'all') => ({ id, kind, area, title: `T ${id}`, question: 'Q', example: 'e', signal: 's', claims: ['all-c1'] });
+const allPart = { summary: 'S', weight: [1, 2, 3].map(n => ({ area: `w${n}`, code: n, surface: n, note: 'n' })),
+  claims: [claim('all-c1', 1, 'alpha'), claim('all-c2', 2, 'beta')],
+  distinctions: [1, 2, 3].map(n => ({ id: `all-d${n}`, what: 'w', why: 'y', baseline: 'b', rival: 'r', rivalDoes: 'd', claims: ['all-c1'] })),
+  topics: [topic('all-t1', 'start'), topic('all-t2', 'howto'), topic('all-t3', 'inside'), topic('all-t4', 'why')],
+  catalog: [{ unit: 'README.md', what: 'w', topics: ['all-t1'] }, { unit: 'src', what: 'w', topics: ['all-t2'] }], questions: ['q1', 'q2', 'q3'] };
+const fullDossier = { subject: 'sub', ...allPart, topics: [...allPart.topics, topic('project-t5', 'start', 'project')] };
+// --merge refuses a linked dossier.json and leaves it alone, refuses missing parts, checks the whole candidate before it
+// replaces dossier.json (a first merge may lack only the project entries), and writes through putFile.
 {
   const victim = path.join(root, 'merge-victim.txt'), dossier = subjectFile('sub', 'dossier.json');
   fails(discover('sub', '--merge'), 'no part for parts/all\\.json', 'merge without parts');
   const [area] = JSON.parse(fs.readFileSync(subjectFile('sub', 'areas.json'), 'utf8')) as { id: string; units: string[] }[];
-  assert.equal(area!.id, 'all');
-  fs.writeFileSync(subjectFile('sub', 'parts', 'all.json'), JSON.stringify({ summary: 'S', weight: [], claims: [], distinctions: [], topics: [], catalog: area!.units.map(unit => ({ unit })), questions: [] }));
+  assert.deepEqual([area!.id, [...area!.units].sort()], ['all', ['README.md', 'src']]);
+  const writePart = (part: object) => fs.writeFileSync(subjectFile('sub', 'parts', 'all.json'), JSON.stringify(part));
+  writePart(allPart);
   if (plant(victim, dossier)) {
     fails(discover('sub', '--merge'), 'not a regular file', 'merge over a linked dossier.json');
     assert.equal(fs.readFileSync(victim, 'utf8'), 'victim', 'merge wrote through a linked dossier.json');
     fs.rmSync(dossier);
   }
-  ok(discover('sub', '--merge'), 'merge');
+  ok(discover('sub', '--merge'), 'a first merge without project entries');
   assert.equal(JSON.parse(fs.readFileSync(dossier, 'utf8')).summary, 'S');
+  const merged = JSON.parse(fs.readFileSync(dossier, 'utf8'));
+  fs.writeFileSync(dossier, JSON.stringify({ ...merged, topics: fullDossier.topics }));
+  ok(discover('sub', '--check'), 'the dossier passes once the project topic is in');
+  const passing = fs.readFileSync(dossier, 'utf8');
+  writePart({ ...allPart, claims: [...allPart.claims, { id: 'all-bare' }] });
+  fails(discover('sub', '--merge'), 'claim all-bare\\.text', 'a merge with an incomplete claim');
+  assert.equal(fs.readFileSync(dossier, 'utf8'), passing, 'a refused merge replaced a passing dossier');
+  writePart(allPart);
   const partsDir = subjectFile('sub', 'parts'), movedParts = path.join(root, 'parts-elsewhere');
   fs.renameSync(partsDir, movedParts);
   fs.symlinkSync(movedParts, partsDir, dirLink);
@@ -641,14 +660,7 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
 // A passing dossier for subject sub, then the audience, a digest-only series and init: init writes only while both
 // checks still cover the current files, audience and commit; made.json is no input; the digest takes no series merges.
 {
-  const claim = (id: string, line: number, quote: string) => ({ id, text: 't', status: 'code-only', code: { path: 'src/a.ts', line, quote } });
-  const topic = (id: string, kind: string, area = 'all') => ({ id, kind, area, title: `T ${id}`, question: 'Q', example: 'e', signal: 's', claims: ['all-c1'] });
-  const dossier = { subject: 'sub', summary: 'S', weight: [1, 2, 3].map(n => ({ area: `w${n}`, code: n, surface: n, note: 'n' })),
-    claims: [claim('all-c1', 1, 'alpha'), claim('all-c2', 2, 'beta')],
-    distinctions: [1, 2, 3].map(n => ({ id: `all-d${n}`, what: 'w', why: 'y', baseline: 'b', rival: 'r', rivalDoes: 'd', claims: ['all-c1'] })),
-    topics: [topic('all-t1', 'start'), topic('all-t2', 'howto'), topic('all-t3', 'inside'), topic('all-t4', 'why'), topic('project-t5', 'start', 'project')],
-    catalog: [{ unit: 'README.md', what: 'w', topics: ['all-t1'] }, { unit: 'src', what: 'w', topics: ['all-t2'] }], questions: ['q1', 'q2', 'q3'] };
-  fs.writeFileSync(subjectFile('sub', 'dossier.json'), JSON.stringify(dossier));
+  fs.writeFileSync(subjectFile('sub', 'dossier.json'), JSON.stringify(fullDossier));
   ok(discover('sub', '--check'), 'discover --check on a complete dossier');
   const series = (...args: string[]) => cli('series', ...args, '--out', subjects), init = (...args: string[]) => cli('init', ...args, '--out', subjects);
   // The audience is recorded before any dossier exists, and every printed audience command carries --said.

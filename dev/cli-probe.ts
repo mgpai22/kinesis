@@ -667,7 +667,12 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   // The audience is recorded before any dossier exists, and every printed audience command carries --said.
   ok(series('early', '--audience', 'user', '--said', 'I just use it'), 'audience before discovery');
   assert.equal(JSON.parse(fs.readFileSync(subjectFile('early', 'audience.json'), 'utf8')).said, 'I just use it');
-  fails(series('sub'), "no audience .*--audience '<user\\|power-user\\|contributor>' --said '<the user'", 'series without an audience');
+  fails(series('sub'), "no audience .*--audience '<user\\|power-user\\|contributor>' '--said=<the user", 'series without an audience');
+  // A reply that starts with -- passes as --said=<reply> and as --said -- <reply>.
+  ok(series('dashes', '--audience', 'user', '--said=--deep, I know it'), '--said=<reply starting with -->');
+  assert.equal(JSON.parse(fs.readFileSync(subjectFile('dashes', 'audience.json'), 'utf8')).said, '--deep, I know it');
+  ok(series('dashes', '--audience', 'user', '--said', '--', '--deeper'), '--said -- <reply starting with -->');
+  assert.equal(JSON.parse(fs.readFileSync(subjectFile('dashes', 'audience.json'), 'utf8')).said, '--deeper');
   fails(series('sub', '--audience', 'user'), '--said', 'audience without --said');
   ok(series('sub', '--audience', 'user', '--said', 'I just use it'), 'series --audience');
   assert.match(fs.readFileSync(subjectFile('sub', 'series-prompt.md'), 'utf8'), /Plan the digest only/);

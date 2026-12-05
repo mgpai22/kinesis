@@ -111,7 +111,8 @@ const option = (o: Options, key: string): string | undefined => {
   return typeof v === 'string' ? v : undefined;
 };
 // Switches take no value, so --skip-audit=false cannot turn one on. After a bare --, every argument is positional,
-// so user text that starts with -- passes through. --key= gives an empty value (PowerShell 5.1 drops --key "").
+// so user text that starts with -- passes through, except right after a value option, where -- hands the next
+// argument to that option. --key= gives an empty value (PowerShell 5.1 drops --key "").
 function parseArgs(argv: string[]) {
   const pos: string[] = [], o: Options = {};
   const flags: Record<string, true> = { plain: true, force: true, 'skip-audit': true, 'no-check': true, check: true, 'no-stitch': true, final: true, keep: true, install: true, prune: true, first: true, draft: true, merge: true, map: true, full: true, refresh: true };
@@ -125,8 +126,10 @@ function parseArgs(argv: string[]) {
       o[k] = true;
     } else if (eq >= 0) o[k] = a.slice(eq + 1);
     else {
-      const value = argv[++i];
-      if (value === undefined || value.startsWith('--')) die(`--${k} requires a value`);
+      // --said -- "--their words": a bare -- right after an option hands it the next argument verbatim.
+      let value = argv[++i];
+      if (value === '--' && i + 1 < argv.length) value = argv[++i]!;
+      else if (value === undefined || value.startsWith('--')) die(`--${k} requires a value; write --${k}=<value> or --${k} -- <value> for a value that starts with --`);
       o[k] = value;
     }
   }
@@ -891,12 +894,12 @@ function topicMap(dir: string, subject: string) {
 const audienceQuestion = (subject: string) => `Do you want to learn ${subject} as a user, a power user, or a developer/contributor, and what do you already know about it?`;
 function cmdSeries(pos: string[], o: Options) {
   const subject = subjectOf(pos[1]), dir = subjectFolder(subject), seriesFile = path.join(dir, 'series.json'), checkCmd = cli('series', subject, '--check', ...rootArgs());
-  const audienceCmd = cli('series', subject, '--audience', '<user|power-user|contributor>', '--said', "<the user's words>", ...rootArgs());
+  const audienceCmd = cli('series', subject, '--audience', '<user|power-user|contributor>', "--said=<the user's words>", ...rootArgs());
   const asked = option(o, 'audience'), said = option(o, 'said');
   // The audience can be recorded while discovery still runs, before any dossier exists.
   if (asked !== undefined || said !== undefined) {
     if (!AUDIENCES.includes(asked as Audience)) die(`--audience must be one of ${AUDIENCES.join(', ')}: ${audienceCmd}`);
-    if (!said?.trim()) die(`--audience needs --said with the user's own words that chose it, quoted, or put after -- when they start with --: ${audienceCmd}`);
+    if (!said?.trim()) die(`--audience needs --said with the user's own words that chose it, written as --said=<their words> so words that start with -- pass too: ${audienceCmd}`);
     fs.mkdirSync(dir, { recursive: true });
     putFile(path.join(dir, 'audience.json'), JSON.stringify({ audience: asked, said }, null, 2));
     log(`audience: ${asked}`);

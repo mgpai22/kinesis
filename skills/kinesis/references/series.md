@@ -6,7 +6,7 @@ A topic is a unit of coverage. A video is what gets made. One video covers many 
 
 ## Run it
 
-1. `series <subject>` needs the user's audience, recorded with `series <subject> --audience <user|power-user|contributor> --said "<their words>"`, and a dossier whose check still passes. It writes `series-prompt.md` in `<root>/_subjects/<subject>/` for the digest only. Give it to a fresh-context subagent, or follow it yourself. It writes `series.json`.
+1. `series <subject>` needs the user's audience, recorded with `series <subject> --audience <user|power-user|contributor> --said="<their words>"`, and a dossier whose check still passes. It writes `series-prompt.md` in `<root>/_subjects/<subject>/` for the digest only. Give it to a fresh-context subagent, or follow it yourself. It writes `series.json`.
 2. `series <subject> --check` confirms that every topic is in the digest or left out with a reason, and that the digest fits 5 to 12 minutes and 4 to 10 chapters. Fix until it passes. It then prints the choices: (1) the digest, (2) the full series, or (3) videos picked from it. Show them to the user unchanged. Most people want the digest.
 3. Only when the user picks (2) or (3), run `series <subject> --full`, give the new prompt to a fresh-context subagent, and check again. The check then also confirms that every topic is placed once in the series, that each video fits its length, and that each video comes after the videos it depends on. `init <slug> --subject <subject> --video digest` starts the digest; `--video <id>` starts one series video, with the ids the check prints.
 

@@ -171,7 +171,7 @@ function topicList(value: unknown, at: string, reasons: string[]): string[] {
 function checkDigest(digest: unknown, topicClaims: Map<string, string[]>, distinctions: Map<string, string[]>, audience: Audience | null, result: SeriesResult) {
   const reasons = result.reasons;
   if (!record(digest)) return void reasons.push('digest must be an object: the one video most viewers need.');
-  if (!audience) reasons.push(`audience.json is missing: ask the user whether they want to learn the subject as a ${AUDIENCES.join(', ')}, then run series <subject> --audience <answer> --said "<their words>".`);
+  if (!audience) reasons.push(`audience.json is missing: ask the user whether they want to learn the subject as a ${AUDIENCES.join(', ')}, then run series <subject> --audience <answer> --said="<their words>".`);
   else if (digest.audience !== audience) reasons.push(`digest.audience must be ${JSON.stringify(audience)}, the audience the user chose.`);
   if (audience === 'contributor' && Array.isArray(digest.leftOut) && digest.leftOut.some(l => record(l) && l.why === 'contributor')) reasons.push('the audience is contributor, so no topic may be left out as contributor material.');
   for (const field of ['title', 'question', 'description', 'viewer'] as const) if (!nonempty(digest[field])) reasons.push(`digest.${field} must be a non-empty string.`);

@@ -510,7 +510,9 @@ function intakeRequest(work: string, request: string, o: Options) {
   if (cur && !same && !o.force) die(`${INTAKE.intake} already has another request; pass --force to replace it with its questions, replies and profile`);
   // Questions, replies and profile belong to the request they were made for.
   if (!same) for (const f of [INTAKE.questions, INTAKE.profile, INTAKE.prompt]) fs.rmSync(under(work, f), { force: true });
-  const draft = o.draft ? true : same ? cur!.draft === true : false;
+  // Draft mode is the agent's choice for this request: repeating the request keeps it, --force resets it unless
+  // --draft is given again.
+  const draft = !!o.draft || (same && !o.force && cur!.draft === true);
   putFile(got.f, JSON.stringify({ request, draft, answers: same && cur!.answers && typeof cur!.answers === 'object' ? cur!.answers : {} }, null, 2));
 }
 function intakeAnswer(work: string, id: string, version: string, words: string) {
@@ -1505,6 +1507,7 @@ project without intake.json uses the strict newcomer budget. intake prints each 
 needs that version and refuses a reply when the question changed since. -- ends the options: later arguments are text.
 --file F reads UTF-8 text (a BOM is fine) and drops one trailing newline; UTF-16 is refused (Windows PowerShell 5.1:
 write the file with Out-File -Encoding utf8).
+intake request --force turns --draft off unless --draft is given again; repeating a request without --force keeps it.
 plan.json is optional; once present, tts and final refuse while a chapter is new, unwritten, stale or out of order.
 Switches (--force, --prune, --skip-audit, …) take no value. --skip-audit skips only the term audit.
 Storyboard music: { enabled, volume, seed, mood, file }. Moods: calm, curious, tense, resolve; a chapter

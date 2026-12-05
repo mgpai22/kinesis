@@ -553,5 +553,17 @@ if (process.platform !== 'win32') {
   const r = spawnSync('sh', [CLI, 'final', work, '--keep'], { encoding: 'utf8', timeout: 30_000 });
   fails(r, 'plan\\.json: not a regular file', 'final with a FIFO plan.json');
 }
+// --draft is kept when the same request is repeated, and reset by --force unless --draft is given again.
+{
+  const work = path.join(root, 'draft', 'work'), draft = () => JSON.parse(fs.readFileSync(path.join(work, 'intake.json'), 'utf8')).draft;
+  ok(cli('init', work), 'init draft');
+  ok(cli('intake', work, 'request', '--draft', 'the Suno API'), 'request --draft');
+  ok(cli('intake', work, 'request', 'the Suno API'), 'the same request again');
+  assert.equal(draft(), true, 'repeating a request dropped --draft');
+  ok(cli('intake', work, 'request', '--force', 'the Suno API'), 'request --force');
+  assert.equal(draft(), false, '--force kept --draft');
+  ok(cli('intake', work, 'request', '--force', '--draft', 'the Suno API'), 'request --force --draft');
+  assert.equal(draft(), true);
+}
 fs.rmSync(root, { recursive: true, force: true });
 console.log('cli-probe ok');

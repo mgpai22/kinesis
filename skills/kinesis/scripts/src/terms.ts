@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_VOICE, DEFAULT_MODEL, DEFAULT_TONE, type Storyboard } from './types';
 import { spokenTokens, spokenWords } from './words';
+import { readPinned } from './fsx.ts';
 
 export interface TermsFile {
   narrationHash: string;
@@ -106,7 +107,7 @@ export function checkTerms(work: string, sb: Storyboard, budget: TermBudget = DE
   const file = join(work, 'terms.json');
   let data: unknown;
   try {
-    data = JSON.parse(readFileSync(file, 'utf8'));
+    data = JSON.parse(readPinned(file).toString('utf8'));
   } catch (error) {
     const missing = error instanceof Error && 'code' in error && error.code === 'ENOENT';
     result.reasons.push(missing

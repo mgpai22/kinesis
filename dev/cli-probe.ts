@@ -487,5 +487,12 @@ for (const enabled of [false, true]) {
   assert.match(err, /scenes\/ or runtime\/ changed while final ran/);
   assert.deepEqual(fs.readdirSync(path.dirname(work)).filter(f => f.endsWith('.mp4')), [], 'final published after a scene changed');
 }
+// final reads its gated files only as regular files: a FIFO plan.json stops it at once instead of blocking.
+if (process.platform !== 'win32') {
+  const { work } = project('final-fifo', [{ id: 'c1', narration: 'One two.' }]);
+  assert.equal(spawnSync('mkfifo', [path.join(work, 'plan.json')]).status, 0);
+  const r = spawnSync('sh', [CLI, 'final', work, '--keep'], { encoding: 'utf8', timeout: 30_000 });
+  fails(r, 'plan\\.json: not a regular file', 'final with a FIFO plan.json');
+}
 fs.rmSync(root, { recursive: true, force: true });
 console.log('cli-probe ok');

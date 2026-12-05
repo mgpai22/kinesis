@@ -21,7 +21,7 @@ import { entryBrief, fromStoryboard, insertAt, planGate, planRows, stamp, syncSt
 import { DEVICE, idProblem } from './src/ids.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
 import { launchChromium } from './src/browser.ts';
-import { renameOverSync } from './src/fsx.ts';
+import { pins, readPinned, renameOverSync } from './src/fsx.ts';
 
 const HERE = import.meta.dir;
 const AUDIT_FPS = 4;
@@ -222,8 +222,12 @@ function scenePath(work: string, c: Chapter) {
 }
 function loadSB(work: string): Storyboard {
   const f = path.join(work, 'storyboard.json');
-  if (!fs.existsSync(f)) die(`no storyboard.json in ${work} (run init first)`);
-  return normalizeSB(work, JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard);
+  let text: string;
+  try { text = readPinned(f).toString('utf8'); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') die(`no storyboard.json in ${work} (run init first)`);
+    throw e;
+  }
+  return normalizeSB(work, JSON.parse(text) as Storyboard);
 }
 // Older storyboards may leave chapter ids out; they default to the chapter's position, 01, 02, …
 function defaultIds(sb: { chapters?: unknown }) {
@@ -393,16 +397,25 @@ const cmdFor = (work: string): Cmd => (command, ...args) => cli(command, work, .
 
 // ---------------- work files ----------------
 type WorkRead = { f: string; missing: boolean; data?: unknown; error?: string };
-// A JSON file directly in work/. Only a regular file counts: a link could point outside work/, and a dangling one
-// must not read as a missing file.
-function readWork(work: string, name: string): WorkRead {
+type WorkBytes = { f: string; bytes?: Buffer; error?: string };   // neither bytes nor error: the file is missing
+// The bytes of a file directly in work/. Only a regular file counts: a link could point outside work/, a dangling one
+// must not read as a missing file, and reading a FIFO would block.
+function workBytes(work: string, name: string): WorkBytes {
   const f = under(work, name);
   let st: fs.Stats;
   try { st = fs.lstatSync(f); } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { f, missing: true } : { f, missing: false, error: (e as Error).message };
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { f } : { f, error: (e as Error).message };
   }
-  if (!st.isFile()) return { f, missing: false, error: 'not a regular file (links are refused); replace it with the file itself' };
-  try { return { f, missing: false, data: JSON.parse(fs.readFileSync(f, 'utf8')) as unknown }; } catch (e) {
+  if (!st.isFile()) return { f, error: 'not a regular file (links are refused); replace it with the file itself' };
+  return { f, bytes: fs.readFileSync(f) };
+}
+// A JSON file directly in work/, read by workBytes, or the bytes final pinned for it.
+function readWork(work: string, name: string): WorkRead {
+  const pin = pins.get(path.resolve(work, name));
+  const { f, bytes, error }: WorkBytes = pin === undefined ? workBytes(work, name) : { f: under(work, name), bytes: pin ?? undefined };
+  if (error) return { f, missing: false, error };
+  if (!bytes) return { f, missing: true };
+  try { return { f, missing: false, data: JSON.parse(bytes.toString('utf8')) as unknown }; } catch (e) {
     return { f, missing: false, error: `not valid JSON: ${(e as Error).message}` };
   }
 }
@@ -1273,11 +1286,17 @@ function publish(work: string, sb: Storyboard, keep: boolean) {
 }
 
 // ---------------- final (one shot) ----------------
-// The files the tts gates read. final compares their bytes before and after its run.
+// The files the tts gates read. final reads them once through workBytes, so a link or FIFO stops it before anything
+// blocks, pins those bytes for every gate, and compares them with the files again before it publishes.
 const GATED = ['storyboard.json', 'plan.json', INTAKE.intake, INTAKE.questions, INTAKE.profile, 'terms.json'];
-function inputsSnapshot(work: string) {
+function inputsSnapshot(work: string, pin = false) {
   const h = createHash('sha1');
-  for (const f of GATED) { h.update(f); try { h.update(fs.readFileSync(path.join(work, f))); } catch { h.update('\0missing'); } h.update('\0'); }
+  for (const name of GATED) {
+    const { f, bytes, error } = workBytes(work, name);
+    if (error) die(`${f}: ${error}`);
+    if (pin) pins.set(f, bytes ?? null);
+    h.update(name); h.update(bytes ?? '\0missing'); h.update('\0');
+  }
   return h.digest('hex');
 }
 // The files a scene page loads from work/: everything in scenes/ and runtime/. final renders the clips and the
@@ -1300,9 +1319,9 @@ const FINAL_FLAGS = ['out', 'fps', 'keep', 'jobs', 'seg', 'force', 'model', 'voi
 async function cmdFinal(pos: string[], o: Options) {
   const bad = Object.keys(o).filter(k => !FINAL_FLAGS.includes(k));
   if (bad.length) die(`final does not accept ${bad.map(k => '--' + k).join(', ')}: it always voices, checks, renders and audits every chapter`);
-  // One snapshot: the storyboard loaded here is the one gated, voiced, rendered and published, and the inputs the gates
-  // read must still be the same before anything is published.
-  const work = workDir(pos[1]), snap = inputsSnapshot(work), sb = loadSB(work);
+  // One snapshot: the storyboard loaded here is the one gated, voiced, rendered and published, the gates read the
+  // pinned bytes, and the files must still hold them before anything is published.
+  const work = workDir(pos[1]), snap = inputsSnapshot(work, true), sb = loadSB(work);
   lint(sb);
   ttsGates(work, sb, false);
   await voice(work, sb, o);

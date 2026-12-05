@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
+import { pins } from './fsx.ts';
 
 export interface Answer { q: string; text: string }                                          // q: questionHash of the question shown
 export interface Intake { request: string; draft: boolean; answers: Record<string, Answer> }  // intake.json (CLI-owned)
@@ -61,15 +62,19 @@ export const profileHash = (p: DepthProfile) =>
 
 type Read = { ok: true; data: unknown } | { ok: false; missing: boolean; error: string };
 // A JSON file in work/. Only a regular file counts: a symlink could point outside work/, and a dangling one must not
-// look like a missing file.
+// look like a missing file. Bytes final pinned (already checked the same way) win over the file.
 function read(f: string): Read {
-  let regular: boolean;
-  try { regular = lstatSync(f).isFile(); } catch (e) {
-    const missing = e instanceof Error && 'code' in e && e.code === 'ENOENT';
-    return { ok: false, missing, error: e instanceof Error ? e.message : String(e) };
+  const pin = pins.get(resolve(f));
+  if (pin === null) return { ok: false, missing: true, error: `${basename(f)} does not exist` };
+  if (pin === undefined) {
+    let regular: boolean;
+    try { regular = lstatSync(f).isFile(); } catch (e) {
+      const missing = e instanceof Error && 'code' in e && e.code === 'ENOENT';
+      return { ok: false, missing, error: e instanceof Error ? e.message : String(e) };
+    }
+    if (!regular) return { ok: false, missing: false, error: `${basename(f)} is not a regular file (links are refused)` };
   }
-  if (!regular) return { ok: false, missing: false, error: `${basename(f)} is not a regular file (links are refused)` };
-  try { return { ok: true, data: JSON.parse(readFileSync(f, 'utf8')) }; } catch (e) {
+  try { return { ok: true, data: JSON.parse((pin ?? readFileSync(f)).toString('utf8')) }; } catch (e) {
     return { ok: false, missing: false, error: `${basename(f)} is not valid JSON: ${e instanceof Error ? e.message : String(e)}` };
   }
 }

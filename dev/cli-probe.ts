@@ -372,6 +372,10 @@ for (const enabled of [false, true]) {
   ok(cli('plan', work, 'move', 'c2', '--after', 'c1'), 'move');
   // Switches take no value.
   fails(cli('plan', work, 'sync', '--prune=false'), 'is a switch', '--prune=false');
+  // A separate word after a switch is an unexpected argument, not its value: nothing is pruned.
+  const beforeFalse = read('storyboard.json');
+  fails(cli('plan', work, 'sync', '--prune', 'false'), 'takes no arguments; unexpected: false', 'sync --prune false');
+  assert.equal(read('storyboard.json'), beforeFalse, 'sync --prune false changed the storyboard');
   // The gate names the sync that works on a new video: init's placeholder is not in the plan, so --prune.
   const shown = cli('plan', work);
   assert.match(shown.stdout, /must-cover items that no chapter lists as a must point: stems endpoint/);

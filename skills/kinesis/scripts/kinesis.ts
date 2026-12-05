@@ -658,15 +658,20 @@ function planEdit(work: string, act: string, id: string | undefined, pos: string
     writeSB(raw); log(`marked written: ${marked.join(', ')}`);
   }
 }
-const PLAN_EDITS = ['import', 'add', 'set', 'must', 'avoid', 'unmust', 'unavoid', 'move', 'rm', 'sync', 'done'];
+// How many words each plan action takes after `plan <slug> <action>`. More is a mistake such as `sync --prune false`,
+// which would otherwise run as `sync --prune`.
+const PLAN_ARGS: Record<string, number> = { show: 1, import: 0, add: 1, set: 1, must: Infinity, avoid: Infinity, unmust: 2, unavoid: 2, move: 1, rm: 1, sync: 0, done: 1 };
+const PLAN_EDITS = Object.keys(PLAN_ARGS).filter(a => a !== 'show');
 function cmdPlan(pos: string[], o: Options) {
   const work = workDir(pos[1]), act = pos[2] ?? 'show', id = pos[3];
+  if (!Object.hasOwn(PLAN_ARGS, act)) die(`unknown plan action ${act}; use show, ${PLAN_EDITS.join(', ')}`);
+  const extra = pos.slice(3 + PLAN_ARGS[act]!);
+  if (extra.length) die(`plan ${act} takes ${PLAN_ARGS[act] ? `at most ${PLAN_ARGS[act]} argument(s)` : 'no arguments'}; unexpected: ${extra.join(' ')}. Switches such as --prune take no value. Nothing was changed.`);
   if (act === 'show' && id) {
     const e = loadPlan(work)!.chapters.find(x => x.id === id);
     if (!e) die(`no plan chapter ${id}`);
     process.stdout.write(entryBrief(e)); return;
   }
-  if (act !== 'show' && !PLAN_EDITS.includes(act)) die(`unknown plan action ${act}; use show, ${PLAN_EDITS.join(', ')}`);
   if (act !== 'show') withLock(work, () => planEdit(work, act, id, pos, o));
   const p = loadPlan(work, false);
   if (!p) { log(`no plan.json yet. Propose chapters with ${cli('plan', work, 'add', '<id>', '--title', '<title>', '--question', '<what it answers>')}, or run ${cli('plan', work, 'import')} on an existing storyboard.`); return; }

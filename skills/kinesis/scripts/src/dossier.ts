@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { canonical } from './fsx.ts';
+import { DEVICE } from './ids.ts';
 
 export interface Cite { path: string; line: number; quote: string }
 export type ClaimStatus = 'verified' | 'docs-only' | 'code-only' | 'contradicted';
@@ -235,8 +236,9 @@ export function splitAreas(units: Unit[]): Area[] {
     const head = next(first), tail = next(last);
     const name = [...common.map(s => s.replace(/\.md$/i, '').replace(/^\.+/, '')), head, ...(tail !== head ? ['to', tail] : [])].filter(Boolean).join('-');
     const base = name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'area';
+    // An area id names prompts/<id>.md and parts/<id>.json, so a Windows device name (con, nul, com1, ...) gets a suffix.
     let id = base;
-    for (let n = 2; used.has(id); n++) id = `${base}-${n}`;
+    for (let n = 2; used.has(id) || DEVICE.test(id); n++) id = `${base}-${n}`;
     used.add(id);
     return { id, units: ids };
   });
@@ -717,6 +719,8 @@ if (import.meta.main) {
     const unit = (id: string, lines: number): Unit => ({ id, kind: 'folder', files: 1, lines });
     assert.deepEqual(splitAreas(units).map(a => a.id), ['all']);
     assert.deepEqual(splitAreas([unit('a/x', 15000), unit('b/y', 20000), unit('c/z', 15000)]).map(a => [a.id, a.units]), [['a-to-c', ['a/x', 'c/z']], ['b-y', ['b/y']]]);
+    // A .con folder would name prompts/con.md, a Windows device: the area gets a suffix.
+    assert.deepEqual(splitAreas([unit('.con', 20000), unit('nul.d', 20000)]).map(a => a.id), ['con-2', 'nul-d']);
     // Cites: exact text on the cited line of a regular file tracked at the recorded commit; a name starting with ".." is fine.
     const subject = path.join(tmp, 'subj');
     fs.mkdirSync(subject);

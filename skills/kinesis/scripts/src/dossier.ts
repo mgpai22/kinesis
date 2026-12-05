@@ -16,7 +16,8 @@ export interface CatalogEntry { unit: string; what: string; topics: string[]; me
 export interface Dossier { subject: string; summary: string; weight: Weight[]; claims: Claim[]; distinctions: Distinction[]; topics: Topic[]; catalog: CatalogEntry[]; questions: string[] }
 // origin: the git URL discover cloned repo from, when --repo named a URL or owner/repo.
 export interface Source { repo: string; commit: string; exclude?: string[]; origin?: string }
-export interface Unit { id: string; kind: 'folder' | 'docs'; files: number; lines: number }
+// unread: files too large to read (over 1 MiB, or past the 256 MiB read budget); lines counts none of them.
+export interface Unit { id: string; kind: 'folder' | 'docs'; files: number; lines: number; unread?: number }
 export interface Area { id: string; units: string[] }
 // shortfall: the reasons that only say the dossier has too few entries, which the main agent's project entries fill.
 export interface DossierResult { pass: boolean; stale: boolean; claims: number; verified: number; contradicted: number; distinctions: number; topics: number; kinds: string; areas: number; units: number; covered: number; inputs: string; reasons: string[]; shortfall: string[] }
@@ -45,7 +46,7 @@ const TOPIC_FIELDS = ['area', 'title', 'question', 'example', 'signal'] as const
 const BINARY_EXT = /\.(png|jpe?g|gif|webp|svg|ico|bmp|mp4|webm|mov|mp3|wav|ogg|woff2?|ttf|otf|eot|exe|dll|so|dylib|a|o|zip|gz|tgz|xz|7z|pdf|wasm|bin|lock|sum)$/i;
 const VENDORED = new Set(['vendor', 'vendored', 'node_modules', 'bower_components', 'third_party', 'third-party', 'thirdparty', '.git']);
 const FIXTURES = new Set(['fixtures', 'snapshots', '__snapshots__', 'testdata']);
-const UNIT_DEPTH = 3, MAX_BLOB = 1 << 20, SNIFF = 8000;
+const UNIT_DEPTH = 3, SNIFF = 8000;
 export const ROOT_UNIT = '(root)';
 
 export function subjectDir(root: string, subject: string): string {
@@ -122,20 +123,31 @@ export function treeBlobs(repo: string, commit: string): Blob[] {
   }
   return blobs;
 }
-// The contents of the given blobs, by object id, from one git cat-file --batch run.
-export function readBlobs(repo: string, oids: string[]): Map<string, Buffer> {
-  const out = new Map<string, Buffer>(), wanted = [...new Set(oids)];
-  if (!wanted.length) return out;
-  const read = git(['-C', repo, 'cat-file', '--batch'], { stdin: Buffer.from(`${wanted.join('\n')}\n`) });
-  if (!read.success) throw new Error(`git cat-file failed in ${repo}: ${read.stderr.toString().trim()}`);
-  const buf = read.stdout;
-  for (let at = 0; at < buf.length;) {
-    const nl = buf.indexOf(10, at), [oid = '', type, size] = buf.subarray(at, nl).toString().split(' ');
-    if (type === 'missing' || size === undefined) { at = nl + 1; continue; }
-    out.set(oid, buf.subarray(nl + 1, nl + 1 + Number(size)));
-    at = nl + 2 + Number(size);
+const MAX_BLOB = 1 << 20, READ_BUDGET = 256 << 20;
+// Reads blobs with git cat-file --batch, a batch of at most `batch` bytes at a time, so memory holds one batch, never
+// the whole repository. Once `budget` bytes were read, the rest are skipped. fn gets each blob read, in order; the
+// return value lists the blobs left unread.
+export function readBlobs(repo: string, blobs: Blob[], fn: (blob: Blob, data: Buffer) => void, { budget = READ_BUDGET, batch = 8 << 20 } = {}): Blob[] {
+  let spent = 0, next = 0;
+  while (next < blobs.length && spent + blobs[next]!.size <= budget) {
+    const group: Blob[] = [];
+    for (let size = 0; next < blobs.length && spent + blobs[next]!.size <= budget && (!group.length || size + blobs[next]!.size <= batch); next++) {
+      group.push(blobs[next]!);
+      size += blobs[next]!.size;
+      spent += blobs[next]!.size;
+    }
+    const read = git(['-C', repo, 'cat-file', '--batch'], { stdin: Buffer.from(`${group.map(b => b.oid).join('\n')}\n`) });
+    if (!read.success) throw new Error(`git cat-file failed in ${repo}: ${read.stderr.toString().trim()}`);
+    const buf = read.stdout;
+    let at = 0;
+    for (const blob of group) {
+      const nl = buf.indexOf(10, at), [, type, size] = buf.subarray(at, nl).toString().split(' ');
+      if (type === 'missing' || size === undefined) { at = nl + 1; continue; }
+      fn(blob, buf.subarray(nl + 1, nl + 1 + Number(size)));
+      at = nl + 2 + Number(size);
+    }
   }
-  return out;
+  return blobs.slice(next);
 }
 function lineCount(data: Buffer) {
   let n = 0;
@@ -163,21 +175,21 @@ function leftOut(file: string, exclude: string[]) {
 // The units a dossier must account for, from the regular files tracked at the commit: every folder holding text files
 // (code, rules, prompts, config), cut to UNIT_DEPTH segments, every Markdown page under a docs folder or at the root,
 // and (root) for the other text files at the root. A file is binary when its first bytes hold a NUL, as git decides.
-// ponytail: files over MAX_BLOB (1 MiB) are never read and count as data; read them in chunks if a unit ever hides there.
-export function inventory(repo: string, commit: string, exclude: string[]): Unit[] {
-  const kept = treeBlobs(repo, commit).filter(b => b.size <= MAX_BLOB && !BINARY_EXT.test(b.path) && !leftOut(b.path, exclude));
-  const bytes = readBlobs(repo, kept.map(b => b.oid)), units = new Map<string, Unit>();
-  for (const blob of kept) {
-    const data = bytes.get(blob.oid);
-    if (!data || data.subarray(0, SNIFF).includes(0)) continue;
+// A file over MAX_BLOB, or past the read budget, is never read: its unit lists it as unread and counts none of its lines.
+export function inventory(repo: string, commit: string, exclude: string[], limits?: { budget?: number; batch?: number }): Unit[] {
+  const kept = treeBlobs(repo, commit).filter(b => !BINARY_EXT.test(b.path) && !leftOut(b.path, exclude)), units = new Map<string, Unit>();
+  const add = (blob: Blob, lines: number, unread: boolean) => {
     const parts = blob.path.split('/');
     const docs = /\.md$/i.test(blob.path) && (parts.length === 1 || parts.slice(0, -1).some(p => p.toLowerCase() === 'docs'));
     const id = docs ? blob.path : parts.length === 1 ? ROOT_UNIT : parts.slice(0, Math.min(UNIT_DEPTH, parts.length - 1)).join('/');
     const unit = units.get(id) ?? { id, kind: docs ? 'docs' : 'folder', files: 0, lines: 0 };
     unit.files++;
-    unit.lines += lineCount(data);
+    unit.lines += lines;
+    if (unread) unit.unread = (unit.unread ?? 0) + 1;
     units.set(id, unit);
-  }
+  };
+  const skipped = readBlobs(repo, kept.filter(b => b.size <= MAX_BLOB), (blob, data) => { if (!data.subarray(0, SNIFF).includes(0)) add(blob, lineCount(data), false); }, limits);
+  for (const blob of [...kept.filter(b => b.size > MAX_BLOB), ...skipped]) add(blob, 0, true);
   return [...units.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
@@ -452,13 +464,16 @@ function verifyCites(source: Source, cites: CiteAt[], reasons: string[]) {
   if (!cites.length) return;
   let tree: Map<string, Blob>;
   try { tree = new Map(treeBlobs(source.repo, source.commit).map(b => [b.path, b])); } catch (e) { return void reasons.push(e instanceof Error ? e.message : String(e)); }
-  const bytes = readBlobs(source.repo, cites.flatMap(c => { const b = tree.get(c.path); return b && b.size <= MAX_BLOB ? [b.oid] : []; }));
-  for (const { at, path: rel, line, quote } of cites) {
-    const blob = tree.get(rel), data = blob && bytes.get(blob.oid);
-    if (!blob) { reasons.push(`${at}.path ${rel} is not a regular file tracked at commit ${source.commit}.`); continue; }
-    if (!data) { reasons.push(`${at}.path ${rel} is over 1 MiB; cite a smaller file.`); continue; }
+  const cited = [...new Set(cites.map(c => tree.get(c.path)).filter((b): b is Blob => !!b && b.size <= MAX_BLOB))], text = new Map<string, string[]>();
+  readBlobs(source.repo, cited, (blob, data) => {
     const lines = data.toString('utf8').split(LINE_BREAK);
     if (lines.length > 1 && lines.at(-1) === '') lines.pop();
+    text.set(blob.path, lines);
+  });
+  for (const { at, path: rel, line, quote } of cites) {
+    const lines = text.get(rel);
+    if (!tree.has(rel)) { reasons.push(`${at}.path ${rel} is not a regular file tracked at commit ${source.commit}.`); continue; }
+    if (!lines) { reasons.push(`${at}.path ${rel} is too large to read (over 1 MiB, or past the read budget); cite a smaller file.`); continue; }
     if (!Number.isInteger(line) || line < 1 || line > lines.length) reasons.push(`${at}.line ${line} must be an integer from 1 to ${lines.length} in ${rel}.`);
     else if (!lines[line - 1]!.includes(quote)) reasons.push(`${at}.quote ${JSON.stringify(quote)} is not on ${rel} line ${line}.`);
   }
@@ -675,7 +690,7 @@ if (import.meta.main) {
     // folders in any case and test fixtures are left out, and --exclude ./src keeps src2.
     put('main.go', 'package main\n'); put('README.md', '# r\n'); put('src/a.ts', 'one\ntwo\n'); put('src2/b.ts', 'x');
     put('Vendor/lib/x.js', 'v\n'); put('tests/fixtures/f.txt', 'f\n'); put('tests/unit/t.ts', 't\n'); put('data/blob.dat', new Uint8Array([1, 0, 2]));
-    put('lib/c.ts', 'alpha beta\ngamma delta\n'); put('..notes.txt', 'dots here\n');
+    put('lib/c.ts', 'alpha beta\ngamma delta\n'); put('..notes.txt', 'dots here\n'); put('big/huge.txt', 'x\n'.repeat(600_000));
     if (posix) { fs.mkdirSync(path.join(repo, 'docs')); fs.symlinkSync(path.join(tmp, 'outside.md'), path.join(repo, 'docs', 'link.md')); fs.writeFileSync(path.join(tmp, 'outside.md'), 'a\nb\nc\n'); }
     git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'one');
     const commit = git('rev-parse', 'HEAD');
@@ -685,7 +700,10 @@ if (import.meta.main) {
     assert.deepEqual(excludeList(' ./src/ , src2//x\\y ,'), ['src', 'src2/x/y']);
     assert.throws(() => excludeList('../up'), /inside the repository/);
     const units = inventory(repo, commit, excludeList('./src'));
-    assert.deepEqual(units.map(u => [u.id, u.files, u.lines]), [[ROOT_UNIT, 2, 2], ['lib', 1, 2], ['README.md', 1, 1], ['src2', 1, 1], ['tests/unit', 1, 1]]);
+    assert.deepEqual(units.map(u => [u.id, u.files, u.lines, u.unread ?? 0]), [[ROOT_UNIT, 2, 2, 0], ['big', 1, 0, 1], ['lib', 1, 2, 0], ['README.md', 1, 1, 0], ['src2', 1, 1, 0], ['tests/unit', 1, 1, 0]]);
+    // Reads come in batches and stop at the budget: past 14 bytes every file is listed unread, binary or not.
+    assert.deepEqual(inventory(repo, commit, excludeList('./src,big'), { budget: 14, batch: 5 }).map(u => [u.id, u.lines, u.unread ?? 0]),
+      [[ROOT_UNIT, 1, 1], ['data', 0, 1], ['lib', 0, 1], ['README.md', 1, 0], ['src2', 0, 1], ['tests/unit', 0, 1]]);
     // Areas: a lone area is "all"; a small group joins the first area with room, not only its neighbour.
     const unit = (id: string, lines: number): Unit => ({ id, kind: 'folder', files: 1, lines });
     assert.deepEqual(splitAreas(units).map(a => a.id), ['all']);

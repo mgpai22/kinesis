@@ -1020,6 +1020,8 @@ function cmdDiscover(pos: string[], o: Options) {
   putFile(path.join(dir, 'areas.json'), JSON.stringify(areas, null, 2));
   for (const area of areas) putFile(path.join(promptDir, `${area.id}.md`), areaPrompt(source, subject, method, dir, area));
   log(`inventory: ${plural(units.length, 'unit')} (${plural(units.filter(u => u.kind === 'folder').length, 'folder')}, ${plural(units.filter(u => u.kind === 'docs').length, 'docs page')}) in ${plural(areas.length, 'area')}`);
+  const large = units.filter(u => u.unread);
+  if (large.length) log(`skipped-large: ${large.map(u => `${u.id} (${plural(u.unread!, 'file')})`).join(', ')}. These files are over 1 MiB, or past the 256 MiB read budget; their lines are not counted, and readers still catalog their units.`);
   log(`give each file in ${promptDir} to its own fresh-context subagent, then run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}`);
   for (const area of areas) console.log(path.join(promptDir, `${area.id}.md`));
 }

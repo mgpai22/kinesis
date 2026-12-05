@@ -11,7 +11,7 @@ import { hasPhrase, spokenWords } from './words';
 
 export interface PlanEntry { id: string; title: string; question: string; depth?: string; must: string[]; avoid: string[] }
 export interface PlanFile { chapters: PlanEntry[] }
-// new: no storyboard chapter yet; unwritten: a sync stub; stale: written from another entry or profile.
+// new: no storyboard chapter yet; unwritten: a sync stub; stale: written from another entry or profile, or retitled since.
 export type PlanStatus = 'new' | 'unwritten' | 'stale' | 'ok';
 export interface PlanRow { n: number; id: string; title: string; depth: string; must: number; avoid: number; status: PlanStatus }
 export type RawChapter = Omit<Chapter, 'text'> & { text?: string };
@@ -52,7 +52,8 @@ export function planRows(plan: PlanFile, sb: { chapters: RawChapter[] }, video =
   const byId = new Map(sb.chapters.map(c => [c.id, c]));
   const rows: PlanRow[] = plan.chapters.map((e, i) => {
     const c = byId.get(e.id);
-    const status: PlanStatus = !c ? 'new' : isStub(c) ? 'unwritten' : c.plan === entryHash(e, video) ? 'ok' : 'stale';
+    // A title edited by hand after done is stale too: done refuses that title, so the gate must not pass it.
+    const status: PlanStatus = !c ? 'new' : isStub(c) ? 'unwritten' : c.plan === entryHash(e, video) && c.title === e.title ? 'ok' : 'stale';
     return { n: i + 1, id: e.id, title: e.title, depth: e.depth || '(video)', must: e.must.length, avoid: e.avoid.length, status };
   });
   const planned = new Set(plan.chapters.map(e => e.id));
@@ -153,6 +154,9 @@ if (import.meta.main) {
   assert.match(planGate(plan, sb, cmd).join(' '), /written .*: a, b\. .*plan w done a,b/);
   stamp(plan, sb, 'all', cmd);
   assert.deepEqual(planGate(plan, sb, cmd), []);
+  sb.chapters[0]!.title = 'A edited by hand';
+  assert.match(planGate(plan, sb, cmd).join(' '), /written .*: a\./, 'a title edited after done is stale');
+  sb.chapters[0]!.title = 'A';
   // A new profile restales every chapter.
   assert.match(planGate(plan, sb, cmd, 'p2').join(' '), /: a, b\./);
   plan.chapters[1]!.depth = 'show the request body';

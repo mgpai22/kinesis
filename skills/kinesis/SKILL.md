@@ -122,7 +122,7 @@ If a requested topic has no official or documented answer, say so in the video a
 
 | Command | Effect |
 |---|---|
-| `plan <slug>` | Show the outline, each chapter's status and the must-cover items no chapter lists as a `must` point. Status: `new` (not in the storyboard yet), `unwritten` (a sync stub), `stale` (written from another entry or depth profile), `ok` |
+| `plan <slug>` | Show the outline, each chapter's status and the must-cover items no chapter lists as a `must` point. Status: `new` (not in the storyboard yet), `unwritten` (a sync stub), `stale` (written from another entry or depth profile, or its storyboard title no longer matches the plan), `ok` |
 | `plan <slug> show <id>` | Show one entry as the chapter writer sees it |
 | `plan <slug> add <id> --title T --question Q [--depth D] [--after ID\|--before ID\|--first]` | Insert a chapter; the id `all` is reserved for `done all` |
 | `plan <slug> set <id> [--title T] [--question Q] [--depth D]` | Change an entry; `--depth=` returns it to the video depth |

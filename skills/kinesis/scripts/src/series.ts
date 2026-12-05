@@ -37,8 +37,10 @@ const DIGEST_MIN_MINUTES = 5, DIGEST_MAX_MINUTES = 12, DIGEST_MIN_CHAPTERS = 4, 
 const NOISE: Record<Audience, readonly string[]> = { user: ['contributor', 'internals'], 'power-user': ['contributor'], contributor: [] };
 export const DIGEST_ID = 'digest';
 
-// A series check also vouches for the audience the user chose.
-export const SERIES_INPUTS = [...DOSSIER_INPUTS, 'audience.json', 'series.json'];
+// series-request.json holds the scope series last asked the planner for: { full } is true after series --full.
+export const SERIES_REQUEST = 'series-request.json';
+// A series check also vouches for the audience the user chose and the scope they asked for.
+export const SERIES_INPUTS = [...DOSSIER_INPUTS, 'audience.json', SERIES_REQUEST, 'series.json'];
 
 // The audience the user chose, from audience.json as series --audience recorded it.
 export function readAudience(dir: string): { audience: Audience; said: string } | null {
@@ -238,8 +240,9 @@ export function checkSeries(dir: string): SeriesResult {
   }
   const folder = path.basename(path.resolve(dir));
   if (series.subject !== folder) reasons.push(`subject ${JSON.stringify(series.subject)} must equal the folder name ${JSON.stringify(folder)}.`);
-  // The full series is optional: it is checked once series.json has videos.
-  const full = series.videos !== undefined;
+  // The full series is checked once series.json has videos, and must be there once series --full asked for it.
+  const full = series.videos !== undefined, request = readJSONFile(path.join(dir, SERIES_REQUEST), []);
+  if (!full && request.ok && record(request.data) && request.data.full === true) reasons.push(`series --full asked for the full series, so series.json needs videos, merged and reference.`);
   if (full && !Array.isArray(series.videos)) reasons.push('videos must be an array.');
   else if (Array.isArray(series.videos)) {
     result.videos = series.videos.length;
@@ -296,6 +299,10 @@ if (import.meta.main) {
     // The digest alone passes: the full series is planned only on request.
     put('series.json', { subject: 'subj', digest });
     assert.equal(reasons(), '');
+    // Once series --full asked for the full series, a digest-only plan fails.
+    put(SERIES_REQUEST, { full: true });
+    assert.match(reasons(), /series --full asked for the full series/);
+    put(SERIES_REQUEST, { full: false });
     assert.match(formatSeries({ subject: 'subj', digest } as Series), /\(1\) digest \| D \| ~5 min[\s\S]*1 niche topic[\s\S]*need the full series/);
     // Topic lists hold topic ids only: a number, a non-array and an empty exclusion are refused, not skipped.
     put('series.json', { subject: 'subj', digest: { ...digest, chapters: [...digest.chapters.slice(0, 3), chapter('x', ['a-4', 7])], leftOut: [{ why: 'niche', topics: 'project-5' }, { why: 'internals', topics: [] }] } });

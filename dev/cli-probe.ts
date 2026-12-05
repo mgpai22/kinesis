@@ -698,6 +698,11 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [...allPart.topics, to
   fails(init('nope-video', '--subject', 'sub', '--video', 'nope'), 'series sub --full', 'init a video before the full series');
   fs.writeFileSync(subjectFile('sub', 'made.json'), '{"videos":{"digest":"x.mp4"}}');
   ok(init('topic-video', '--subject', 'sub', '--topic', 'all-t1'), 'init a topic after made.json changes');
+  // Once series --full asked for the full series, a digest-only series.json fails its check.
+  ok(series('sub', '--full'), 'series --full');
+  fails(series('sub', '--check'), 'series --full asked for the full series', 'a digest-only plan after series --full');
+  ok(series('sub'), 'back to a digest-only request');
+  ok(series('sub', '--check'), 'series --check after the digest-only request');
   // Another audience voids the series check; a new commit voids both.
   ok(series('sub', '--audience', 'contributor', '--said', 'I work on it'), 'change the audience');
   // A video started before the change keeps the reply it was started with.

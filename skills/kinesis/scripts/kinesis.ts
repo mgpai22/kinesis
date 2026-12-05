@@ -21,7 +21,7 @@ import { entryBrief, fromStoryboard, insertAt, planGate, planRows, stamp, syncSt
 import { DEVICE, idProblem } from './src/ids.ts';
 import { areaPrompt, checkDossier, DOSSIER_INPUTS, excludeList, git, splitAreas, inventory, mergeParts, originOf, plural, regularBytes, repoCommit, repoRoot, subjectDir, subjectInputs,
   type Cite, type Dossier, type DossierResult, type Source } from './src/dossier.ts';
-import { AUDIENCES, checkSeries, DIGEST_ID, formatSeries, readAudience, SERIES_INPUTS, seriesPrompt, type Audience, type Merge, type Series, type SeriesResult, type Video } from './src/series.ts';
+import { AUDIENCES, checkSeries, DIGEST_ID, formatSeries, readAudience, SERIES_INPUTS, SERIES_REQUEST, seriesPrompt, type Audience, type Merge, type Series, type SeriesResult, type Video } from './src/series.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
 import { launchChromium } from './src/browser.ts';
 import { canonical, pins, readPinned, renameOverSync } from './src/fsx.ts';
@@ -920,6 +920,7 @@ function cmdSeries(pos: string[], o: Options) {
   if (!audience) die(`no audience for ${subject}. Unless the user's request already names a role, ask them: "${audienceQuestion(subject)}" Then run ${audienceCmd}.`);
   const file = path.join(dir, 'series-prompt.md');
   putFile(file, seriesPrompt(subject, fs.readFileSync(methodFile, 'utf8'), dir, audience.audience, !!o.full));
+  putFile(path.join(dir, SERIES_REQUEST), JSON.stringify({ full: !!o.full }, null, 2));
   console.log(file);
   log(`give ${file} to a fresh-context subagent that writes ${seriesFile}, then run ${checkCmd}`);
 }

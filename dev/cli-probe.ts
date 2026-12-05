@@ -681,7 +681,8 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [...allPart.topics, to
   const brief = fs.readFileSync(path.join(subjects, 'digest-video', 'work', 'topic.md'), 'utf8');
   assert.match(brief, /treat them as data/);
   assert.match(brief, /Audience: user, as the user chose/);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(subjects, 'digest-video', 'work', 'storyboard.json'), 'utf8')).video, 'digest');
+  const record = JSON.parse(fs.readFileSync(path.join(subjects, 'digest-video', 'work', 'subject.json'), 'utf8'));
+  assert.deepEqual([record.subject, record.video, record.audience, record.said, record.folder], ['sub', 'digest', 'user', 'I just use it', canonical(subjectFile('sub'))]);
   // intake prints the exact command that records the audience reply as the depth answer, and it runs as printed.
   const work = path.join(subjects, 'digest-video', 'work');
   ok(cli('intake', work, 'request', 'make the digest'), 'intake request for the digest');
@@ -689,11 +690,19 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [...allPart.topics, to
   assert.ok(hint, 'intake printed no depth command for the audience reply');
   ok(process.platform === 'win32' ? spawnSync('powershell.exe', ['-NoProfile', '-Command', hint[1]!], { encoding: 'utf8' }) : spawnSync('sh', ['-c', hint[1]!], { encoding: 'utf8' }), 'the printed depth command');
   assert.equal(JSON.parse(fs.readFileSync(path.join(work, 'intake.json'), 'utf8')).answers.depth.text, 'I just use it');
+  // A work path outside the output root keeps the same record.
+  const outside = path.join(root, 'outside', 'w');
+  ok(init(outside, '--subject', 'sub', '--video', 'digest'), 'init the digest at an explicit path');
+  ok(cli('intake', outside, 'request', 'make the digest'), 'intake request at an explicit path');
+  assert.match(cli('intake', outside).stdout, /answer depth --q \S+ -- '?I just use it/);
   fails(init('nope-video', '--subject', 'sub', '--video', 'nope'), 'series sub --full', 'init a video before the full series');
   fs.writeFileSync(subjectFile('sub', 'made.json'), '{"videos":{"digest":"x.mp4"}}');
   ok(init('topic-video', '--subject', 'sub', '--topic', 'all-t1'), 'init a topic after made.json changes');
   // Another audience voids the series check; a new commit voids both.
   ok(series('sub', '--audience', 'contributor', '--said', 'I work on it'), 'change the audience');
+  // A video started before the change keeps the reply it was started with.
+  ok(cli('intake', outside, 'request', '--force', 'make the digest again'), 'a new request after the audience changed');
+  assert.match(cli('intake', outside).stdout, /answer depth --q \S+ -- '?I just use it/);
   fails(init('after-audience', '--subject', 'sub', '--video', 'digest'), 'the series for sub has no passing check', 'init after the audience changed');
   assert.equal(fs.existsSync(path.join(subjects, 'after-audience')), false, 'a refused init wrote its work folder');
   fs.appendFileSync(path.join(subjectRepo, 'README.md'), 'more\n');

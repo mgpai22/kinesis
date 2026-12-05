@@ -481,13 +481,16 @@ function cmdInit(pos: string[], o: Options) {
       music: { enabled: true, volume: 0.42 },
       chapters: [{ id: '01-hook', title: 'The question', scene: 'scenes/01-hook.html', visual: 'Describe what the viewer sees.',
         narration: 'Replace this narration. Put {curve} cue markers where an animation should start.', text: '' }],
-      ...chosen ? { subject: chosen.subject, ...chosen.kind === 'topic' ? { topic: chosen.topic.id } : { video: chosen.video.id } } : {},
     };
     putFile(sbf, JSON.stringify(sb, null, 2));
     putFile(path.join(work, 'scenes', '01-hook.html'), sceneTemplate(style, sb.chapters[0]!, 1));
   }
   if (chosen) {
     putFile(path.join(work, 'topic.md'), subjectBrief(chosen));
+    const chosenAudience = readAudience(subjectFolder(chosen.subject));
+    const record: SubjectRecord = { subject: chosen.subject, folder: canonical(subjectFolder(chosen.subject)),
+      ...chosen.kind === 'topic' ? { topic: chosen.topic.id } : { video: chosen.video.id }, audience: chosenAudience?.audience ?? null, said: chosenAudience?.said ?? null };
+    putFile(path.join(work, 'subject.json'), JSON.stringify(record, null, 2));
     log(`topic: ${path.join(work, 'topic.md')}`);
   }
   log(`work dir: ${work}`);
@@ -661,11 +664,10 @@ function cmdIntake(pos: string[], o: Options) {
   } else if (pos[2]) die(`unknown intake action ${pos[2]}; use request, answer, or --check`);
   const r = checkIntake(work, cmdFor(work));
   if (r.stage === 'answers') {
-    // A video made from a dossier: the user's reply to the audience question may already answer depth.
-    const subject = readJSON<{ subject?: unknown }>(path.join(work, 'storyboard.json'))?.subject, dir = subjectFolderOf(subject, work);
-    const said = dir ? readAudience(dir)?.said : undefined, depth = r.questions!.find(q => q.id === 'depth');
+    // A video made from a dossier: the user's reply to the audience question, as init recorded it, may answer depth.
+    const record = readSubjectRecord(work), said = record?.said, depth = r.questions!.find(q => q.id === 'depth');
     if (said && depth && r.unanswered.includes('depth')) {
-      console.log(`The user answered the audience question for ${String(subject)}: ${JSON.stringify(said)}. If those words say what they already know and how deep to go, record them`
+      console.log(`The user answered the audience question for ${record!.subject}: ${JSON.stringify(said)}. If those words say what they already know and how deep to go, record them`
         + ` as the depth answer and do not ask depth again:\n  ${cli('intake', work, 'answer', 'depth', '--q', questionHash(depth), '--', said)}\nOtherwise ask the depth question below.\n`);
     }
     console.log('Ask the user these, word for word, and record each reply:');
@@ -1596,7 +1598,7 @@ function publish(work: string, sb: Storyboard, keep: boolean) {
   const dest = conceptDirOf(work, sb), file = path.join(dest, `${safeName(sb.title)}.mp4`);
   install([[path.join(work, 'final', 'out.mp4'), file], ...storyboardPairs(work, sb)]);
   console.log(file);
-  recordMade(work, sb, file);
+  recordMade(work, file);
   if (keep) return;
   if (path.basename(work) !== 'work') { log(`kept ${work}: final deletes only a work directory named "work"`); return; }
   const draft = under(dest, 'draft');
@@ -1604,21 +1606,24 @@ function publish(work: string, sb: Storyboard, keep: boolean) {
   fs.rmSync(work, { recursive: true, force: true });
   fs.rmSync(draft, { recursive: true, force: true });
 }
-// The existing subject folder a storyboard names, under the output root that holds <root>/<slug>/work (else the
-// configured root), or null when it is missing or resolves outside that root.
-function subjectFolderOf(subject: unknown, work: string): string | null {
-  if (typeof subject !== 'string' || !SLUG.test(subject)) return null;
-  const root = path.basename(work) === 'work' ? path.dirname(path.dirname(work)) : conceptRoot(), dir = subjectDir(root, subject);
-  return lexists(dir) && inside(realExisting(root), realExisting(dir)) ? dir : null;
+// work/subject.json: the dossier video init chose, its subject folder, and the audience reply in force at init. Intake
+// and final read it, so a later audience or another output root changes neither.
+interface SubjectRecord { subject: string; folder: string; topic?: string; video?: string; audience: Audience | null; said: string | null }
+function readSubjectRecord(work: string): SubjectRecord | null {
+  const r = readJSON<Partial<SubjectRecord>>(path.join(work, 'subject.json'));
+  return r && typeof r.subject === 'string' && SLUG.test(r.subject) && typeof r.folder === 'string' ? r as SubjectRecord : null;
 }
 // A video made from a dossier goes in the subject's made.json, which no check hashes, so recording it voids nothing.
-function recordMade(work: string, sb: Storyboard, file: string) {
-  if (!(sb.topic || sb.video)) return;
-  const dir = subjectFolderOf(sb.subject, work);
-  if (!dir) return void log(`not recorded in made.json: no folder for subject ${String(sb.subject)}`);
+function recordMade(work: string, file: string) {
+  const record = readSubjectRecord(work);
+  if (!record || !(record.topic || record.video)) return;
+  const dir = record.folder, st = fs.lstatSync(dir, { throwIfNoEntry: false });
+  if (!st?.isDirectory() || st.isSymbolicLink() || path.basename(dir) !== record.subject || path.basename(path.dirname(dir)) !== '_subjects') {
+    return void log(`not recorded in made.json: ${dir} is not the subject folder of ${record.subject}`);
+  }
   const made = readJSON<{ topics?: Record<string, string>; videos?: Record<string, string> }>(path.join(dir, 'made.json'), {});
-  if (sb.topic) (made.topics ??= {})[sb.topic] = file;
-  if (sb.video) (made.videos ??= {})[sb.video] = file;
+  if (record.topic) (made.topics ??= {})[record.topic] = file;
+  if (record.video) (made.videos ??= {})[record.video] = file;
   putFile(path.join(dir, 'made.json'), JSON.stringify(made, null, 2));
   log(`recorded in ${path.join(dir, 'made.json')}`);
 }
@@ -1816,7 +1821,8 @@ the recorded commit and writes discover-report.json; --map lists its topics by a
 user's choice in audience.json; series writes series-prompt.md for the digest (--full: the full series too), and
 --check checks series.json and writes series-report.json. init --subject S --topic ID needs a discover check that
 still covers the current files and commit; --video ID also needs such a series check. Both write work/topic.md.
-final records the published path in the subject's made.json.
+init --subject also writes work/subject.json: the subject, topic or video, and the audience reply at init, which intake
+offers as the depth answer; final records the published path in that subject's made.json.
 Output root: --out, then KINESIS_OUT, then ~/Videos/kinesis.
 KINESIS_JOBS sets worker count. Default style: 3blue. --plain selects plain.
 final takes no partial flags (--only, --no-stitch, --skip-audit, --no-check) and publishes only

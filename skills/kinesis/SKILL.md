@@ -201,7 +201,7 @@ The first command installs the CLI's packages into a cache (`~/.cache/kinesis/de
 <root>/_subjects/<subject>/      source.json, inventory.json, areas.json, prompts/, parts/, dossier.json, discover-report.json,
                                 audience.json, series-prompt.md, series.json, series-report.json, made.json (kept by final)
 <root>/<slug>/
-  work/                         storyboard.json, intake.json, depth.json, plan.json, terms files, runtime/, scenes/, audio/, audits
+  work/                         storyboard.json, intake.json, depth.json, plan.json, terms files, subject.json (init --subject), runtime/, scenes/, audio/, audits
   work/<draft|final>/clips/     chapter clips and their meta
   draft/<Title> - draft.mp4
   storyboard/<Title> - storyboard.png

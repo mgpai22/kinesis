@@ -1000,6 +1000,7 @@ function cmdDiscover(pos: string[], o: Options) {
     if (blocking.length) die(`discover --merge refused; dossier.json is unchanged:\n${blocking.join('\n')}`);
     putFile(path.join(dir, 'dossier.json'), merged.json);
     log(`merged ${plural(merged.parts, 'part')} into ${path.join(dir, 'dossier.json')}, keeping ${plural(merged.kept, 'project entry', 'project entries')} from the previous dossier`);
+    if (merged.dropped.length) log(`dropped ${plural(merged.dropped.length, 'reader entry', 'reader entries')} of areas that no longer exist:\n${merged.dropped.map(d => `  - ${d}`).join('\n')}`);
     const whole = checkDossier(dir), first = !(JSON.parse(merged.json) as Dossier).topics.some(t => t.area === 'project');
     const pending = whole.reasons.filter(r => !(first && whole.shortfall.includes(r)));
     if (pending.length) log(`project entries to fix in dossier.json before ${cli('discover', subject, '--check', ...rootArgs())} passes:\n${pending.map(r => `  - ${r}`).join('\n')}`);

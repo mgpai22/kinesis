@@ -626,11 +626,11 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
   }
 }
 // A complete dossier for subject sub: one reader part for its area all, plus the main agent's project topic.
-const claim = (id: string, line: number, quote: string) => ({ id, text: 't', status: 'code-only', code: { path: 'src/a.ts', line, quote } });
+const claim = (id: string, line: number, quote: string, area = 'all') => ({ id, area, text: 't', status: 'code-only', code: { path: 'src/a.ts', line, quote } });
 const topic = (id: string, kind: string, area = 'all') => ({ id, kind, area, title: `T ${id}`, question: 'Q', example: 'e', signal: 's', claims: ['all-c1'] });
 const allPart = { summary: 'S', weight: [1, 2, 3].map(n => ({ area: `w${n}`, code: n, surface: n, note: 'n' })),
   claims: [claim('all-c1', 1, 'alpha'), claim('all-c2', 2, 'beta')],
-  distinctions: [1, 2, 3].map(n => ({ id: `all-d${n}`, what: 'w', why: 'y', baseline: 'b', rival: 'r', rivalDoes: 'd', claims: ['all-c1'] })),
+  distinctions: [1, 2, 3].map(n => ({ id: `all-d${n}`, area: 'all', what: 'w', why: 'y', baseline: 'b', rival: 'r', rivalDoes: 'd', claims: ['all-c1'] })),
   topics: [topic('all-t1', 'start'), topic('all-t2', 'howto'), topic('all-t3', 'inside'), topic('all-t4', 'why')],
   catalog: [{ unit: 'README.md', what: 'w', topics: ['all-t1'] }, { unit: 'src', what: 'w', topics: ['all-t2'] }], questions: ['q1', 'q2', 'q3'] };
 // One title carries a newline and a heading, as hostile repository text might.
@@ -655,13 +655,13 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   fs.writeFileSync(dossier, JSON.stringify({ ...merged, topics: fullDossier.topics }));
   ok(discover('sub', '--check'), 'the dossier passes once the project topic is in');
   const passing = fs.readFileSync(dossier, 'utf8');
-  writePart({ ...allPart, claims: [...allPart.claims, { id: 'all-bare' }] });
+  writePart({ ...allPart, claims: [...allPart.claims, { id: 'all-bare', area: 'all' }] });
   fails(discover('sub', '--merge'), 'claim all-bare\\.text', 'a merge with an incomplete claim');
   assert.equal(fs.readFileSync(dossier, 'utf8'), passing, 'a refused merge replaced a passing dossier');
   writePart(allPart);
   // A project claim whose cite no longer verifies does not block a valid merge: the draft is written with it, the merge
   // names it, and --check keeps failing until it is fixed.
-  fs.writeFileSync(dossier, JSON.stringify({ ...JSON.parse(passing), claims: [...JSON.parse(passing).claims, { ...claim('project-c', 1, 'gone'), id: 'project-c' }] }));
+  fs.writeFileSync(dossier, JSON.stringify({ ...JSON.parse(passing), claims: [...JSON.parse(passing).claims, claim('project-c', 1, 'gone', 'project')] }));
   const draft = discover('sub', '--merge');
   ok(draft, 'a merge beside a stale project cite');
   assert.match(draft.stdout, /project entries to fix[\s\S]*claim project-c\.code\.quote "gone"/);
@@ -830,6 +830,39 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   fs.writeFileSync(path.join(work, 'terms.json'), JSON.stringify({ narrationHash: narrationHash({ chapters: [{ id: sb.chapters[0]!.id, text: '{pause}' }] } as Storyboard), terms: [], properNouns: [] }));
   ok(cli('final', work, '--keep', '--fps', '2'), 'final under a linked _subjects');
   assert.match(JSON.parse(fs.readFileSync(path.join(real, 'sub', 'made.json'), 'utf8')).topics['all-t1'], /Made\.mp4$/);
+}
+// After the repository grows and the areas split (here into areas renamed project2-*, since project-* is reserved),
+// a merge keeps every area "project" entry, such as project-tools-overview, drops the old all-* reader entries and
+// lists them, and --check passes once the new parts are valid.
+{
+  const grow = gitRepo(path.join(root, 'grow-repo'), { 'README.md': '# r\n', 'src/a.ts': 'alpha\nbeta\n' });
+  ok(discover('grow', '--repo', grow), 'discover the small repository');
+  const file = (...p: string[]) => subjectFile('grow', ...p), read = (n: string) => JSON.parse(fs.readFileSync(file(n), 'utf8'));
+  fs.writeFileSync(file('parts', 'all.json'), JSON.stringify(allPart));
+  ok(discover('grow', '--merge'), 'merge the one area');
+  const projectClaim = { ...claim('project-tools-overview', 1, 'alpha', 'project') };
+  fs.writeFileSync(file('dossier.json'), JSON.stringify({ ...read('dossier.json'), claims: [...read('dossier.json').claims, projectClaim],
+    topics: [...read('dossier.json').topics, { ...topic('project-t5', 'start', 'project'), claims: ['project-tools-overview'] }] }));
+  ok(discover('grow', '--check'), 'check the small dossier');
+  for (let n = 1; n <= 26; n++) fs.mkdirSync(path.join(grow, 'project', 'tools', `f${String(n).padStart(2, '0')}`), { recursive: true });
+  for (let n = 1; n <= 26; n++) fs.writeFileSync(path.join(grow, 'project', 'tools', `f${String(n).padStart(2, '0')}`, 'x.ts'), 'x\n');
+  for (const args of [['add', '-A'], ['-c', 'user.name=k', '-c', 'user.email=k@k', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'grow']]) assert.equal(spawnSync('git', ['-C', grow, ...args]).status, 0);
+  ok(discover('grow', '--repo', grow), 'discover the grown repository');
+  const areas = read('areas.json') as { id: string; units: string[] }[];
+  assert.ok(areas.length > 1 && areas.every(a => !a.id.startsWith('project-') && a.id !== 'project'), `an area took a project name: ${areas.map(a => a.id)}`);
+  // The first area carries the reader content; every other area only catalogs its units. The old part names no area.
+  fs.rmSync(file('parts', 'all.json'));
+  const retag = (id: string) => JSON.parse(JSON.stringify(allPart).replaceAll('"all-', `"${id}-`).replaceAll('"area":"all"', `"area":"${id}"`));
+  for (const [i, area] of areas.entries()) {
+    const catalog = area.units.map(unit => ({ unit, what: 'w', skip: 'probe fixture' }));
+    fs.writeFileSync(file('parts', `${area.id}.json`), JSON.stringify(i === 0 ? { ...retag(area.id), catalog } : { summary: 'S', weight: [], claims: [], distinctions: [], topics: [], catalog, questions: [] }));
+  }
+  const merged = discover('grow', '--merge');
+  ok(merged, 'merge after the split');
+  assert.match(merged.stdout, /dropped .* reader entr[\s\S]*claim all-c1/);
+  const claims = read('dossier.json').claims.map((c: { id: string }) => c.id);
+  assert.ok(claims.includes('project-tools-overview') && !claims.some((id: string) => id.startsWith('all-')), `claims after the split: ${claims}`);
+  ok(discover('grow', '--check'), 'check after the split');
 }
 // --draft is kept when the same request is repeated, and reset by --force unless --draft is given again.
 {

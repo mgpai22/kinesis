@@ -177,7 +177,7 @@ Use local assets only. `init` copies KaTeX and its fonts into `work/runtime/kate
 |---|---|
 | `doctor [--install]` | Check Bun, ffmpeg, Chromium, the Fish key, and Fish reachability |
 | `discover <subject> --repo <folder\|URL\|owner/repo> [--exclude a,b] [--refresh]` / `discover <subject> [--merge] [--check] [--map]` | Get the source and write one discovery prompt per area / join the parts, check the dossier against the code, print every topic |
-| `series <subject> --audience <user\|power-user\|contributor> --said "…"` / `series <subject> [--full] [--check]` | Record the user's audience / write the digest prompt (`--full`: the full series too) / check it and print the choices |
+| `series <subject> --audience <user\|power-user\|contributor> --said="…"` / `series <subject> [--full \| --digest] [--check]` | Record the user's audience / write the plan prompt for the saved scope (`--full`: the full series too, `--digest`: back to the digest only) / check it and print the choices |
 | `init <slug\|workdir> --title "…" [--plain] [--subject S (--topic ID \| --video ID)]` | Create the storyboard and local runtime |
 | `intake <slug> [request "…" [--draft] [--force] \| answer <id> --q <version> "…"] [--file F] [--check]` | Run the per-video clarifying questions and depth profile |
 | `plan <slug> …` | Steer the chapter outline (see Plan API) |

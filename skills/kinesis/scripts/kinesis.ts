@@ -1803,7 +1803,7 @@ const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>; native Windo
   help
   doctor [--install]
   discover <subject> [--repo PATH|URL|owner/repo [--exclude a/b,c] [--refresh]] [--merge] [--check] [--map]
-  series <subject> [--audience user|power-user|contributor --said "…"] [--full] [--check]
+  series <subject> [--audience user|power-user|contributor --said="…"] [--full | --digest] [--check]
   init <slug|workdir> --title "Title" [--plain] [--subject S (--topic ID | --video ID)]
   intake <slug> [request ("…" | --file F) [--draft] [--force] | answer <id> --q <version> ("…" | --file F)] [--check]
   plan <slug> [show <id> | add <id> --title T --question Q [--depth D] [--after ID|--before ID|--first]
@@ -1838,7 +1838,8 @@ areas.json and one reader prompt per area in prompts/; readers write parts/<area
 cloned once into KINESIS_REPOS (else $XDG_CACHE_HOME/kinesis/repos, else ~/.cache/kinesis/repos) and reused;
 --refresh fetches it. --merge joins the parts into dossier.json, keeping project entries; --check checks it against
 the recorded commit and writes discover-report.json; --map lists its topics by area. series --audience records the
-user's choice in audience.json; series writes series-prompt.md for the digest (--full: the full series too), and
+user's choice in audience.json; series writes series-prompt.md for the saved scope, the digest unless --full asked for
+the full series too (--digest narrows it back), and
 --check checks series.json and writes series-report.json. init --subject S --topic ID needs a discover check that
 still covers the current files and commit; --video ID also needs such a series check. Both write work/topic.md.
 init --subject also writes work/subject.json: the subject, topic or video, and the audience reply at init, which intake

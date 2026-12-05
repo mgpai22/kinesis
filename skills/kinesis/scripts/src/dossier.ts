@@ -56,10 +56,12 @@ export function subjectDir(root: string, subject: string): string {
   return path.join(root, '_subjects', subject);
 }
 
-// Every git call reads the user's own config, so credential helpers and url.*.insteadOf work as in their shell, but only
-// the https, ssh, git and file transports run (never ext:: or plain http), and git never prompts for a password.
-// GIT_ALLOW_PROTOCOL sets the allowlist: unlike -c protocol.allow=never, it overrides a protocol.<name>.allow in any
-// config file. remote (clone, fetch, checkout) also runs no hooks, set with -c, which outranks every config file.
+// Every git call runs with the user's own config, including the hooks, credential helpers, URL rewrites and SSH settings
+// they configured, but only over the https, ssh, git and file transports (never ext:: or plain http). GIT_ALLOW_PROTOCOL
+// sets that allowlist: unlike -c protocol.allow=never, it overrides a protocol.<name>.allow in any config file.
+// GIT_TERMINAL_PROMPT=0 turns off only git's own terminal password prompt; a helper or SSH askpass the user configured
+// may still prompt. remote (clone, fetch, checkout) sets core.hooksPath to the null device, so the hooks directory
+// never runs; it cannot hold a cloned repository's hooks anyway, which git never copies.
 const NULL_DEVICE = process.platform === 'win32' ? 'NUL' : '/dev/null';
 export function git(args: string[], opts: { remote?: boolean; stdin?: Buffer } = {}) {
   const config = opts.remote ? ['-c', `core.hooksPath=${NULL_DEVICE}`] : [];

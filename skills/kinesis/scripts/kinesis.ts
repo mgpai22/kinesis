@@ -922,11 +922,13 @@ function cmdDiscover(pos: string[], o: Options) {
     if (!fs.existsSync(repo) || !fs.statSync(repo).isDirectory()) die(`--repo ${repo} is not an existing directory`);
     let exclude: string[] = [];
     try { exclude = excludeList(option(o, 'exclude') ?? ''); } catch (e) { die(e instanceof Error ? e.message : String(e)); }
-    source = { repo, commit: repoCommit(repo), exclude };
+    const commit = repoCommit(repo);
+    if (!commit) die(`--repo ${repo} has no readable commit; discover reads a git repository at its HEAD commit`);
+    source = { repo, commit, exclude };
     putFile(sourceFile, JSON.stringify(source, null, 2));
   } else {
     const saved = readJSON<Partial<Source>>(sourceFile);
-    if (typeof saved?.repo !== 'string' || !(saved.commit === null || typeof saved.commit === 'string')) {
+    if (typeof saved?.repo !== 'string' || typeof saved.commit !== 'string') {
       die(`no repository recorded for ${subject}; run ${cli('discover', subject, '--repo', 'PATH', ...rootArgs())}`);
     }
     source = { repo: saved.repo, commit: saved.commit, exclude: Array.isArray(saved.exclude) ? saved.exclude : [] };
@@ -936,7 +938,6 @@ function cmdDiscover(pos: string[], o: Options) {
   const base = discoverPrompt(source, subject, fs.readFileSync(methodFile, 'utf8'), dir);
   const file = path.join(dir, 'discover-prompt.md');
   putFile(file, base);
-  if (source.commit === null) return void console.log(file);
   let units;
   try { units = inventory(source.repo, source.commit, source.exclude ?? []); } catch (e) { die(e instanceof Error ? e.message : String(e)); }
   putFile(path.join(dir, 'inventory.json'), JSON.stringify(units, null, 2));

@@ -14,7 +14,7 @@ export interface Topic { id: string; kind: TopicKind; area: string; title: strin
 export interface Interview { audience: string; goal: string; remember: string; compare: string; scope: string; why: string; assumptions: string[] }
 export interface CatalogEntry { unit: string; what: string; topics: string[]; measuredBy?: string[]; skip?: string }
 export interface Dossier { subject: string; summary: string; weight: Weight[]; claims: Claim[]; distinctions: Distinction[]; topics: Topic[]; catalog: CatalogEntry[]; questions: string[]; interview?: Interview }
-export interface Source { repo: string; commit: string | null; exclude?: string[] }
+export interface Source { repo: string; commit: string; exclude?: string[] }
 export interface Unit { id: string; kind: 'folder' | 'docs'; files: number; lines: number }
 export interface Area { id: string; units: string[] }
 export interface DossierResult { pass: boolean; stale: boolean; claims: number; verified: number; contradicted: number; distinctions: number; topics: number; kinds: string; areas: number; units: number; covered: number; dossierHash: string; reasons: string[] }
@@ -33,7 +33,6 @@ interface Dossier { subject: string; summary: string; weight: Weight[]; claims: 
 
 export const ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const COMMIT = /^[0-9a-f]{40,64}$/;
-const WHITESPACE = /\s+/g;
 const DRIVE = /^[a-z]:/i;
 const LINE_BREAK = /\r?\n/;
 const SEPARATOR = /[\\/]/;
@@ -224,7 +223,7 @@ export function discoverPrompt(source: Source, subject: string, method: string, 
   const out = path.join(dir, 'dossier.json');
   return `You explore one code repository, read-only, and write a dossier about it, or the part of it for one area.
 Repository: ${source.repo}
-Commit: ${source.commit ?? 'unknown (not a git repository)'}
+Commit: ${source.commit}
 Left out: ${source.exclude?.length ? source.exclude.join(', ') : 'nothing'}
 Inventory: ${path.join(dir, 'inventory.json')} lists every unit (folder or docs page) the dossier must account for.
 Do not change, create, or delete anything inside the repository.
@@ -259,8 +258,6 @@ export function nonempty(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
-const collapse = (text: string) => text.replace(WHITESPACE, ' ').trim();
-
 export function readJSONFile(file: string, reasons: string[]): { ok: true; data: unknown; bytes: Buffer } | { ok: false } {
   let bytes: Buffer;
   try {
@@ -282,57 +279,47 @@ function readSource(dir: string, reasons: string[]): Source | null {
   const file = path.join(dir, 'source.json'), read = readJSONFile(file, reasons);
   if (!read.ok) return null;
   const data = read.data;
-  if (!record(data) || !nonempty(data.repo) || !(data.commit === null || typeof data.commit === 'string')) {
-    reasons.push(`${file} must be an object with a repo string and a commit string or null.`);
+  if (!record(data) || !nonempty(data.repo) || typeof data.commit !== 'string' || !COMMIT.test(data.commit)) {
+    reasons.push(`${file} must be an object with a repo string and the commit discover recorded; rerun discover with --repo.`);
     return null;
   }
   return { repo: data.repo, commit: data.commit };
 }
 
-function within(root: string, file: string) {
-  const relative = path.relative(root, file);
-  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
-}
-
-function checkCite(repo: string | null, value: unknown, at: string, reasons: string[]) {
+type CiteAt = Cite & { at: string };
+function citeShape(value: unknown, at: string, reasons: string[]): CiteAt | null {
   if (!record(value) || typeof value.path !== 'string' || typeof value.line !== 'number' || typeof value.quote !== 'string') {
     reasons.push(`${at} must be an object with path (string), line (number), and quote (string).`);
-    return;
+    return null;
   }
   const { path: rel, line, quote } = value;
   if (!rel || path.isAbsolute(rel) || DRIVE.test(rel) || rel.split(SEPARATOR).includes('..')) {
     reasons.push(`${at}.path ${JSON.stringify(rel)} must be relative to the repository, without "..".`);
-    return;
+    return null;
   }
-  if (!nonempty(quote)) reasons.push(`${at}.quote must be a non-empty string.`);
-  if (repo === null) return;
-  const file = path.resolve(repo, rel);
-  let real: string;
-  try {
-    real = fs.realpathSync(file);
-  } catch {
-    reasons.push(`${at}.path ${rel} does not exist in ${repo}.`);
-    return;
+  if (!nonempty(quote)) {
+    reasons.push(`${at}.quote must be a non-empty string.`);
+    return null;
   }
-  let realRepo: string;
-  try { realRepo = fs.realpathSync(repo); } catch { realRepo = repo; }
-  if (!within(repo, file) || !within(realRepo, real)) {
-    reasons.push(`${at}.path ${rel} resolves outside ${repo}.`);
-    return;
+  return { at, path: rel, line, quote };
+}
+
+// Every quote must be an exact substring of its cited line, in a regular file tracked at the recorded commit. The work
+// tree is never read, so a local edit, an untracked file or a link cannot make a cite pass.
+function verifyCites(source: Source, cites: CiteAt[], reasons: string[]) {
+  if (!cites.length) return;
+  let tree: Map<string, Blob>;
+  try { tree = new Map(treeBlobs(source.repo, source.commit).map(b => [b.path, b])); } catch (e) { return void reasons.push(e instanceof Error ? e.message : String(e)); }
+  const bytes = readBlobs(source.repo, cites.flatMap(c => { const b = tree.get(c.path); return b && b.size <= MAX_BLOB ? [b.oid] : []; }));
+  for (const { at, path: rel, line, quote } of cites) {
+    const blob = tree.get(rel), data = blob && bytes.get(blob.oid);
+    if (!blob) { reasons.push(`${at}.path ${rel} is not a regular file tracked at commit ${source.commit}.`); continue; }
+    if (!data) { reasons.push(`${at}.path ${rel} is over 1 MiB; cite a smaller file.`); continue; }
+    const lines = data.toString('utf8').split(LINE_BREAK);
+    if (lines.length > 1 && lines.at(-1) === '') lines.pop();
+    if (!Number.isInteger(line) || line < 1 || line > lines.length) reasons.push(`${at}.line ${line} must be an integer from 1 to ${lines.length} in ${rel}.`);
+    else if (!lines[line - 1]!.includes(quote)) reasons.push(`${at}.quote ${JSON.stringify(quote)} is not on ${rel} line ${line}.`);
   }
-  if (!fs.statSync(real).isFile()) {
-    reasons.push(`${at}.path ${rel} is not a file.`);
-    return;
-  }
-  const lines = fs.readFileSync(real, 'utf8').split(LINE_BREAK);
-  if (lines.length > 1 && lines.at(-1) === '') lines.pop();
-  if (!Number.isInteger(line) || line < 1 || line > lines.length) {
-    reasons.push(`${at}.line ${line} must be an integer from 1 to ${lines.length} in ${rel}.`);
-    return;
-  }
-  if (!nonempty(quote)) return;
-  const window = collapse(lines.slice(Math.max(0, line - 3), line + 2).join(' '));
-  if (!window.includes(collapse(quote))) reasons.push(`${at}.quote ${JSON.stringify(quote)} is not in ${rel} lines ${Math.max(1, line - 2)}-${Math.min(lines.length, line + 2)}.`);
 }
 
 function idList(value: unknown, at: string, claimIds: Map<string, string>, reasons: string[]): string[] {
@@ -379,11 +366,11 @@ export function checkDossier(dir: string): DossierResult {
   const result: DossierResult = { pass: false, stale: false, claims: 0, verified: 0, contradicted: 0, distinctions: 0, topics: 0, kinds: '', areas: 0, units: 0, covered: 0, dossierHash: '', reasons: [] };
   const reasons = result.reasons;
   const source = readSource(dir, reasons);
-  if (source && source.commit !== null) {
+  if (source) {
     const now = repoCommit(source.repo);
     if (now !== source.commit) {
       result.stale = true;
-      reasons.push(`Dossier is stale: ${source.repo} is at ${now ?? 'no readable commit'}, not ${source.commit}. Rerun discover.`);
+      reasons.push(`Dossier is stale: ${source.repo} is at ${now ?? 'no readable commit'}, not ${source.commit}. Rerun discover with --repo ${JSON.stringify(source.repo)} to record the new commit.`);
     }
   }
   const read = readJSONFile(path.join(dir, 'dossier.json'), reasons);
@@ -397,7 +384,8 @@ export function checkDossier(dir: string): DossierResult {
   const folder = path.basename(path.resolve(dir));
   if (data.subject !== folder) reasons.push(`subject ${JSON.stringify(data.subject)} must equal the folder name ${JSON.stringify(folder)}.`);
   if (!nonempty(data.summary)) reasons.push('summary must be a non-empty string.');
-  const repo = source?.repo ?? null;
+  const cites: CiteAt[] = [];
+  const cite = (value: unknown, at: string) => { const c = citeShape(value, at, reasons); if (c) cites.push(c); };
 
   const claimIds = new Map<string, string>();
   if (!Array.isArray(data.claims)) reasons.push('claims must be an array.');
@@ -426,10 +414,11 @@ export function checkDossier(dir: string): DossierResult {
         if (needsCode && claim.code === undefined) reasons.push(`${at}: status ${status} needs a code cite.`);
         if (needsDocs && claim.docs === undefined) reasons.push(`${at}: status ${status} needs a docs cite.`);
       }
-      if (claim.code !== undefined) checkCite(repo, claim.code, `${at}.code`, reasons);
-      if (claim.docs !== undefined) checkCite(repo, claim.docs, `${at}.docs`, reasons);
+      if (claim.code !== undefined) cite(claim.code, `${at}.code`);
+      if (claim.docs !== undefined) cite(claim.docs, `${at}.docs`);
     }
   }
+  if (source) verifyCites(source, cites, reasons);
 
   if (!Array.isArray(data.weight)) reasons.push('weight must be an array.');
   else {
@@ -536,20 +525,30 @@ if (import.meta.main) {
     // folders in any case and test fixtures are left out, and --exclude ./src keeps src2.
     put('main.go', 'package main\n'); put('README.md', '# r\n'); put('src/a.ts', 'one\ntwo\n'); put('src2/b.ts', 'x');
     put('Vendor/lib/x.js', 'v\n'); put('tests/fixtures/f.txt', 'f\n'); put('tests/unit/t.ts', 't\n'); put('data/blob.dat', new Uint8Array([1, 0, 2]));
+    put('lib/c.ts', 'alpha beta\ngamma delta\n'); put('..notes.txt', 'dots here\n');
     if (posix) { fs.mkdirSync(path.join(repo, 'docs')); fs.symlinkSync(path.join(tmp, 'outside.md'), path.join(repo, 'docs', 'link.md')); fs.writeFileSync(path.join(tmp, 'outside.md'), 'a\nb\nc\n'); }
     git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'one');
     const commit = git('rev-parse', 'HEAD');
     // The work tree no longer matters: a dirty file and a FIFO in place of a tracked file change nothing and never block.
-    put('src2/b.ts', 'changed\n'.repeat(9));
+    put('src2/b.ts', 'changed\n'.repeat(9)); put('lib/c.ts', 'local edit\n'); put('new.ts', 'untracked\n');
     if (posix) { fs.rmSync(path.join(repo, 'tests', 'unit', 't.ts')); assert.ok(Bun.spawnSync(['mkfifo', path.join(repo, 'tests', 'unit', 't.ts')]).success); }
     assert.deepEqual(excludeList(' ./src/ , src2//x\\y ,'), ['src', 'src2/x/y']);
     assert.throws(() => excludeList('../up'), /inside the repository/);
     const units = inventory(repo, commit, excludeList('./src'));
-    assert.deepEqual(units.map(u => [u.id, u.files, u.lines]), [[ROOT_UNIT, 1, 1], ['README.md', 1, 1], ['src2', 1, 1], ['tests/unit', 1, 1]]);
+    assert.deepEqual(units.map(u => [u.id, u.files, u.lines]), [[ROOT_UNIT, 2, 2], ['lib', 1, 2], ['README.md', 1, 1], ['src2', 1, 1], ['tests/unit', 1, 1]]);
     // Areas: a lone area is "all"; a small group joins the first area with room, not only its neighbour.
     const unit = (id: string, lines: number): Unit => ({ id, kind: 'folder', files: 1, lines });
     assert.deepEqual(splitAreas(units).map(a => a.id), ['all']);
     assert.deepEqual(splitAreas([unit('a/x', 15000), unit('b/y', 20000), unit('c/z', 15000)]).map(a => [a.id, a.units]), [['a-to-c', ['a/x', 'c/z']], ['b-y', ['b/y']]]);
+    // Cites: exact text on the cited line of a regular file tracked at the recorded commit; a name starting with ".." is fine.
+    const subject = path.join(tmp, 'subj');
+    fs.mkdirSync(subject);
+    fs.writeFileSync(path.join(subject, 'source.json'), JSON.stringify({ repo, commit }));
+    const cites: [string, string, number, string][] = [['ok', 'lib/c.ts', 2, 'gamma delta'], ['dots', '..notes.txt', 1, 'dots'], ['near', 'lib/c.ts', 1, 'gamma'],
+      ['span', 'lib/c.ts', 1, 'beta gamma'], ['untracked', 'new.ts', 1, 'untracked'], ['edit', 'lib/c.ts', 1, 'local edit'], ['link', 'docs/link.md', 1, 'a']];
+    fs.writeFileSync(path.join(subject, 'dossier.json'), JSON.stringify({ subject: 'subj', claims: cites.map(([id, p, line, quote]) => ({ id, text: 't', status: 'code-only', code: { path: p, line, quote } })) }));
+    const failing = checkDossier(subject).reasons.flatMap(r => r.match(/^claim (\w+)\.code/)?.[1] ?? []);
+    assert.deepEqual(failing, ['near', 'span', 'untracked', 'edit', 'link']);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   console.log('dossier ok');
 }

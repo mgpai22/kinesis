@@ -19,7 +19,7 @@ import { checkIntake, profileHash, questionHash, stagePrompt, FILES as INTAKE, t
 import { entryBrief, fromStoryboard, insertAt, planGate, planRows, stamp, syncStoryboard, unclaimed, validatePlan,
   type PlanEntry, type PlanFile, type RawChapter, type RawStoryboard, type Where } from './src/plan.ts';
 import { DEVICE, idProblem } from './src/ids.ts';
-import { areaPrompt, checkDossier, DOSSIER_INPUTS, excludeList, git, splitAreas, inventory, mergeParts, originOf, plural, regularBytes, repoCommit, repoRoot, subjectDir, subjectInputs,
+import { areaPrompt, checkDossier, DOSSIER_INPUTS, excludeList, excludeValue, git, splitAreas, inventory, mergeParts, originOf, plural, regularBytes, repoCommit, repoRoot, subjectDir, subjectInputs,
   type Cite, type Dossier, type DossierResult, type Source } from './src/dossier.ts';
 import { AUDIENCES, checkSeries, DIGEST_ID, formatSeries, readAudience, SERIES_INPUTS, SERIES_REQUEST, seriesPrompt, type Audience, type Merge, type Series, type SeriesResult, type Video } from './src/series.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
@@ -359,7 +359,7 @@ const subjectFolder = (subject: string) => within(conceptRoot(), subjectDir(conc
 const discoverStart = (subject: string) => `Run ${cli('discover', subject, '--repo', 'PATH', ...rootArgs())}, give each prompt it prints to its own fresh-context subagent, `
   + `then run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}.`;
 // --exclude in a printed command: one word with = so no value can be read as another option.
-const excludeArgs = (exclude?: string[]) => exclude?.length ? [`--exclude=${exclude.join(',')}`] : [];
+const excludeArgs = (exclude?: string[]) => exclude?.length ? [`--exclude=${excludeValue(exclude)}`] : [];
 const discoverFix = (subject: string, stale: boolean) => {
   if (!stale) return `Fix a reader's entries in its parts/<area>.json and run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}; fix project entries in dossier.json and run ${cli('discover', subject, '--check', ...rootArgs())}.`;
   const source = readJSON<Source>(path.join(subjectFolder(subject), 'source.json'));
@@ -1021,7 +1021,7 @@ function savedSource(subject: string, dir: string): Source {
   // An older discover stored --exclude prefixes it no longer accepts: they would not read back the same, so rerun.
   const exclude = saved.exclude ?? [];
   let valid = Array.isArray(exclude) && exclude.every(x => typeof x === 'string');
-  try { valid &&= !exclude.length || JSON.stringify(excludeList(exclude.join(','))) === JSON.stringify(exclude); } catch { valid = false; }
+  try { valid &&= !exclude.length || JSON.stringify(excludeList(excludeValue(exclude))) === JSON.stringify(exclude); } catch { valid = false; }
   if (!valid) die(`source.json for ${subject} holds --exclude prefixes discover no longer accepts; run ${cli('discover', subject, ...repoArgs, '--exclude=PREFIXES', ...rootArgs())} with path prefixes inside the repository`);
   if (!lexists(saved.repo)) {
     // The rerun keeps the saved --exclude prefixes; a cloned source reruns from its origin, which re-creates the clone.

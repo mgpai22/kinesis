@@ -164,27 +164,28 @@ function lineCount(data: Buffer) {
   return n + (data.length && data.at(-1) !== 10 ? 1 : 0);
 }
 
-// --exclude prefixes as repository paths. Each item is trimmed and split at / or \, each segment is trimmed, "."
-// segments and one trailing slash are dropped: "./src/", " src / x " and "src\\x" name src, src/x and src/x. An item
-// must be a path inside the repository with no empty segment that does not start with -, so a printed
-// --exclude=<value> reads back as the same list. Empty items, as after a trailing comma, are skipped; a value with no
-// item is refused. discover uses this when it reads --exclude and when it checks a saved source.json.
+// --exclude prefixes as repository paths. Only the whole item is trimmed; spaces inside it, next to a separator
+// included, are path characters. \ becomes /, repeated separators collapse, and "." segments and trailing slashes go:
+// "./src/", "src//x" and "src\\x" name src, src/x and src/x. An item must be a path inside the repository that does not
+// start with -. Empty items, as after a trailing comma, are skipped; a value with no item is refused.
 export function excludeList(raw: string): string[] {
   const items = raw.split(',').filter(item => item.trim());
   if (!items.length) throw new Error('--exclude needs path prefixes, for example --exclude=docs/old,src/gen');
   return items.map(item => {
-    const x = item.trim(), segments = x.split(/[\\/]/).map(s => s.trim());
-    if (segments.length > 1 && !segments.at(-1)) segments.pop();
-    const parts = segments.filter(s => s !== '.');
+    const x = item.trim(), segments = x.replaceAll('\\', '/').split('/').filter(s => s !== '' && s !== '.');
     const why = /[\u0000-\u001f\u007f]/.test(x) ? 'holds a control character'
       : /^[\\/]/.test(x) || DRIVE.test(x) ? 'is an absolute path'
-      : segments.includes('') ? 'has an empty path segment'
       : segments.includes('..') ? 'has a .. segment'
-      : !parts.length ? 'names the whole repository'
-      : parts[0]!.startsWith('-') ? 'starts with -' : '';
+      : !segments.length ? 'names the whole repository'
+      : segments[0]!.startsWith('-') ? 'starts with -' : '';
     if (why) throw new Error(`--exclude item ${JSON.stringify(item)} ${why}; give path prefixes inside the repository, for example --exclude=docs/old,src/gen`);
-    return parts.join('/');
+    return segments.join('/');
   });
+}
+// The --exclude value that excludeList reads back as exactly this list: a space at either end of an item is kept by
+// a leading ./ or a trailing /. discover prints it in recovery commands, and checks a saved source.json by reading it back.
+export function excludeValue(list: string[]): string {
+  return list.map(x => `${/^\s/.test(x) ? './' : ''}${x}${/\s$/.test(x) ? '/' : ''}`).join(',');
 }
 
 // Vendored code, test fixtures (fixtures, snapshots or testdata below a test folder, and Go's testdata anywhere) and
@@ -740,12 +741,14 @@ if (import.meta.main) {
     // The work tree no longer matters: a dirty file and a FIFO in place of a tracked file change nothing and never block.
     put('src2/b.ts', 'changed\n'.repeat(9)); put('lib/c.ts', 'local edit\n'); put('new.ts', 'untracked\n');
     if (posix) { fs.rmSync(path.join(repo, 'tests', 'unit', 't.ts')); assert.ok(Bun.spawnSync(['mkfifo', path.join(repo, 'tests', 'unit', 't.ts')]).success); }
-    assert.deepEqual(excludeList(' ./src/ , src2/ x \\y ,src , reports /'), ['src', 'src2/x/y', 'src', 'reports']);
+    // Only the whole item is trimmed: spaces inside, next to a separator too, are path characters.
+    assert.deepEqual(excludeList(' ./src/ ,skills/ kinesis/scripts,skills//kinesis/scripts, src ,reports /,a\\\\b'), ['src', 'skills/ kinesis/scripts', 'skills/kinesis/scripts', 'src', 'reports ', 'a/b']);
     assert.deepEqual(excludeList('a,,b,'), ['a', 'b']);
-    assert.deepEqual(excludeList(excludeList(' ./a / b/ ,c\\ d').join(',')), ['a/b', 'c/d']);
+    // excludeValue prints a list that reads back the same, a space at either end of an item included.
+    for (const list of [['skills/ kinesis/scripts'], ['reports ', ' lead', 'a b'], ['src', 'docs/old']]) assert.deepEqual(excludeList(excludeValue(list)), list);
     for (const [bad, why] of [['', 'needs path prefixes'], ['  ', 'needs path prefixes'], [' , ,', 'needs path prefixes'], ['--', 'starts with -'], ['./-x', 'starts with -'],
       ['../up', 'has a \\.\\. segment'], ['a/../b', 'has a \\.\\. segment'], ['/abs', 'absolute path'], ['\\abs', 'absolute path'], ['C:/x', 'absolute path'], ['a\u0007b', 'control character'],
-      ['.', 'whole repository'], ['src//x', 'empty path segment'], ['src/ /x', 'empty path segment'], ['src//', 'empty path segment']]) {
+      ['.', 'whole repository'], ['./', 'whole repository']]) {
       assert.throws(() => excludeList(bad!), new RegExp(why!), `--exclude ${JSON.stringify(bad)}`);
     }
     const units = inventory(repo, commit, excludeList('./src'));

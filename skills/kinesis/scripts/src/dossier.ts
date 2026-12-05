@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { canonical } from './fsx.ts';
 
 export interface Cite { path: string; line: number; quote: string }
 export type ClaimStatus = 'verified' | 'docs-only' | 'code-only' | 'contradicted';
@@ -60,10 +61,11 @@ export function repoCommit(repo: string): string | null {
   }
 }
 
-// The real path of the work tree root of the git repository that holds dir, or null outside one.
+// The canonical work tree root of the git repository that holds dir, or null outside one. git prints long names on
+// Windows, and canonical() spells every path the CLI compares with it the same way.
 export function repoRoot(dir: string): string | null {
   const result = Bun.spawnSync(['git', '-C', dir, 'rev-parse', '--show-toplevel'], { stdout: 'pipe', stderr: 'ignore' });
-  try { return result.success ? fs.realpathSync(result.stdout.toString().trim()) : null; } catch { return null; }
+  try { return result.success ? canonical(result.stdout.toString().trim()) : null; } catch { return null; }
 }
 
 // One regular file tracked at a commit. Symlinks (mode 120000) and submodules (160000) are never listed, so nothing

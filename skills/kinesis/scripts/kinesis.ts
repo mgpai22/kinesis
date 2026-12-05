@@ -24,7 +24,7 @@ import { areaPrompt, checkDossier, DOSSIER_INPUTS, excludeList, splitAreas, inve
 import { AUDIENCES, checkSeries, DIGEST_ID, formatSeries, readAudience, SERIES_INPUTS, seriesPrompt, type Audience, type Merge, type Series, type SeriesResult, type Video } from './src/series.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
 import { launchChromium } from './src/browser.ts';
-import { pins, readPinned, renameOverSync } from './src/fsx.ts';
+import { canonical, pins, readPinned, renameOverSync } from './src/fsx.ts';
 
 const HERE = import.meta.dir;
 const AUDIT_FPS = 4;
@@ -96,7 +96,7 @@ const lexists = (p: string) => { try { fs.lstatSync(p); return true; } catch { r
 // Real path of p, or of its deepest existing ancestor while p does not exist yet; '' for a dangling symlink or a missing drive.
 function realExisting(p: string) {
   while (!lexists(p)) { const up = path.dirname(p); if (up === p) return ''; p = up; }
-  try { return fs.realpathSync(p); } catch { return ''; }
+  try { return canonical(p); } catch { return ''; }
 }
 // p, after checking that it stays inside root once every existing component (symlinks included) is resolved.
 function within(root: string, p: string, what = p) {
@@ -782,7 +782,7 @@ function planEdit(work: string, act: string, id: string | undefined, pos: string
       archive = { old: got.missing ? undefined : fs.readFileSync(rf), next: JSON.stringify([...(got.data as unknown[] | undefined) ?? [], ...r.removed], null, 2) };
     }
     const sceneOf = (c: RawChapter) => scenePath(work, { ...c, scene: c.scene || `scenes/${c.id}.html`, text: '' } as Chapter);
-    const real = (f: string) => { try { return fs.realpathSync(f); } catch { return path.resolve(f); } };
+    const real = (f: string) => { try { return canonical(f); } catch { return path.resolve(f); } };
     const keptScenes = r.sb.chapters.map(sceneOf), kept = new Set(keptScenes.map(real));
     // A removed chapter's scene goes too while it is still the untouched starter scene and no kept chapter uses it,
     // by its own path or through a link.
@@ -978,7 +978,7 @@ function cmdDiscover(pos: string[], o: Options) {
     if (!commit) die(`${repo} has no commit yet; discover reads a git repository at its HEAD commit`);
     const out = realExisting(conceptRoot());
     if (out === repo || inside(repo, out)) die(`the output root ${conceptRoot()} is inside ${repo}; discover never writes in the repository it reads. Pass --out DIR outside it.`);
-    if (repo !== fs.realpathSync(given)) log(`using the repository root ${repo}; --exclude leaves parts of it out`);
+    if (repo !== canonical(given)) log(`using the repository root ${repo}; --exclude leaves parts of it out`);
     let exclude: string[] = [];
     try { exclude = excludeList(option(o, 'exclude') ?? ''); } catch (e) { die(e instanceof Error ? e.message : String(e)); }
     source = { repo, commit, exclude, ...origin ? { origin } : {} };

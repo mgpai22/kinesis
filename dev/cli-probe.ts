@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fishTextHash, takeHash } from '../skills/kinesis/scripts/src/tts.ts';
+import { canonical } from '../skills/kinesis/scripts/src/fsx.ts';
 import { spokenWords } from '../skills/kinesis/scripts/src/words.ts';
 import type { Storyboard } from '../skills/kinesis/scripts/src/types.ts';
 import { DEPTH_QUESTION, intakeHash, profileHash, questionHash, requestHash, type DepthProfile, type Intake } from '../skills/kinesis/scripts/src/intake.ts';
@@ -597,7 +598,7 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
 // root, checked before anything is created.
 {
   ok(discover('sub', '--repo', path.join(subjectRepo, 'src')), 'discover from a subdirectory');
-  assert.equal(JSON.parse(fs.readFileSync(subjectFile('sub', 'source.json'), 'utf8')).repo, fs.realpathSync(subjectRepo));
+  assert.equal(JSON.parse(fs.readFileSync(subjectFile('sub', 'source.json'), 'utf8')).repo, canonical(subjectRepo));
   fs.mkdirSync(path.join(root, 'not-git'));
   fails(discover('plain', '--repo', path.join(root, 'not-git')), 'not in a git repository', 'discover outside git');
   fails(cli('discover', 'inner', '--repo', subjectRepo, '--out', path.join(subjectRepo, 'out')), 'inside .*discover never writes', 'output root inside the repository');
@@ -693,7 +694,7 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
   ok(first, 'discover a git URL');
   assert.match(first.stdout, /cloning /);
   assert.deepEqual(fs.readdirSync(repos), ['remote_probe']);
-  assert.deepEqual([commit().repo, commit().origin], [fs.realpathSync(path.join(repos, 'remote_probe')), url]);
+  assert.deepEqual([commit().repo, commit().origin], [canonical(path.join(repos, 'remote_probe')), url]);
   const before = commit().commit;
   fs.appendFileSync(path.join(subjectRepo, 'README.md'), 'newer\n');
   for (const args of [['-c', 'user.name=k', '-c', 'user.email=k@k', '-c', 'commit.gpgsign=false', 'commit', '-qam', 'three'], ['push', '--quiet', bare, 'HEAD:refs/heads/master', 'HEAD:refs/heads/main']]) {

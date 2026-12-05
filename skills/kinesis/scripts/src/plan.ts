@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import type { Chapter, Storyboard } from './types';
 import type { Cmd } from './intake';
 import { idProblem } from './ids';
+import { hasPhrase, spokenWords } from './words';
 
 export interface PlanEntry { id: string; title: string; question: string; depth?: string; must: string[]; avoid: string[] }
 export interface PlanFile { chapters: PlanEntry[] }
@@ -134,11 +135,11 @@ export function entryBrief(e: PlanEntry) {
   return md + '\n';
 }
 
-// Must-cover items no chapter claims as one of its explicit `must` points.
+// Must-cover items no chapter claims as one of its explicit `must` points, matched as whole words (hasPhrase), so
+// `API` is not covered by `capillary`.
 export function unclaimed(plan: PlanFile, mustCover: string[]) {
-  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
-  const musts = plan.chapters.flatMap(e => e.must.map(norm));
-  return mustCover.filter(m => !musts.some(x => x.includes(norm(m))));
+  const musts = plan.chapters.flatMap(e => e.must.map(spokenWords));
+  return mustCover.filter(m => !musts.some(x => hasPhrase(x, spokenWords(m))));
 }
 
 if (import.meta.main) {
@@ -181,6 +182,8 @@ if (import.meta.main) {
   assert.throws(() => syncStoryboard(plan, { ...sb, chapters: [...sb.chapters, { id: 'a', title: 'A', narration: 'z' }] }, true, cmd), /two chapters with id a/);
   plan.chapters[0]!.must.push('The stems endpoint');
   assert.deepEqual(unclaimed(plan, ['stems endpoint', 'polling the task', 'API']), ['polling the task', 'API']);
+  plan.chapters[0]!.must.push('Capillary action');
+  assert.deepEqual(unclaimed(plan, ['API', 'capillary']), ['API'], 'coverage matches whole words');
   for (const id of ['out', 'score-0123456789abcdef', 'nul', 'COM1']) assert.ok(validatePlan({ chapters: [{ id, title: 'x', question: 'y', must: [], avoid: [] }] }).errors.length, id);
   console.log('plan.ts ok');
 }

@@ -1014,9 +1014,13 @@ function savedSource(subject: string, dir: string): Source {
 }
 function cmdDiscover(pos: string[], o: Options) {
   const subject = subjectOf(pos[1]), dir = subjectFolder(subject), repoArg = option(o, 'repo');
+  // --check, --merge and --map work on the saved source and dossier; --repo replaces the source, so it runs on its own.
+  if (repoArg !== undefined && (o.check || o.merge || o.map)) {
+    die(`--check, --merge and --map use the saved source; run ${cli('discover', subject, '--repo', 'PATH', ...rootArgs())} first, then ${cli('discover', subject, '--merge', '--check', ...rootArgs())}`);
+  }
   if (repoArg === undefined && !lexists(path.join(dir, 'source.json'))) die(`no repository recorded for ${subject}. ${discoverStart(subject)}`);
-  // --merge and --check read the saved source when no --repo replaces it: check it before they write anything.
-  if (repoArg === undefined && (o.merge || o.check)) savedSource(subject, dir);
+  // --merge and --check read the saved source: check it before they write anything.
+  if (o.merge || o.check) savedSource(subject, dir);
   if (o.merge) {
     let merged;
     try { merged = mergeParts(dir); } catch (e) { die(`discover --merge refused; dossier.json is unchanged:\n${e instanceof Error ? e.message : String(e)}`); }
@@ -1841,7 +1845,8 @@ const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>; native Windo
 '<skill>\\scripts\\kinesis.ts' <command> in PowerShell, "<skill>\\scripts\\kinesis.cmd" <command> in cmd)
   help
   doctor [--install]
-  discover <subject> [--repo PATH|URL|owner/repo [--exclude a/b,c] [--refresh]] [--merge] [--check] [--map]
+  discover <subject> --repo PATH|URL|owner/repo [--exclude a/b,c] [--refresh]
+  discover <subject> [--merge] [--check] [--map]
   series <subject> [--audience user|power-user|contributor --said="…"] [--full | --digest] [--check]
   init <slug|workdir> --title "Title" [--plain] [--subject S (--topic ID | --video ID)]
   intake <slug> [request ("…" | --file F) [--draft] [--force] | answer <id> --q <version> ("…" | --file F)] [--check]

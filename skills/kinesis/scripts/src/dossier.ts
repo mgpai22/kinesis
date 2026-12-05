@@ -63,10 +63,12 @@ export function subjectDir(root: string, subject: string): string {
 // may still prompt. remote (clone, fetch, checkout) sets core.hooksPath to the null device, so the hooks directory
 // never runs; it cannot hold a cloned repository's hooks anyway, which git never copies.
 const NULL_DEVICE = process.platform === 'win32' ? 'NUL' : '/dev/null';
-export function git(args: string[], opts: { remote?: boolean; stdin?: Buffer } = {}) {
+// root: run in that folder and never look above it for a repository (GIT_CEILING_DIRECTORIES), so every call that
+// passes it reads the same config scopes, whatever folder discover was started from.
+export function git(args: string[], opts: { remote?: boolean; stdin?: Buffer; root?: string } = {}) {
   const config = opts.remote ? ['-c', `core.hooksPath=${NULL_DEVICE}`] : [];
-  return Bun.spawnSync(['git', ...config, ...args], { stdin: opts.stdin ?? 'ignore', stdout: 'pipe', stderr: 'pipe',
-    env: { ...process.env, GIT_ALLOW_PROTOCOL: 'https:ssh:git:file', GIT_TERMINAL_PROMPT: '0' } });
+  return Bun.spawnSync(['git', ...config, ...args], { stdin: opts.stdin ?? 'ignore', stdout: 'pipe', stderr: 'pipe', cwd: opts.root,
+    env: { ...process.env, GIT_ALLOW_PROTOCOL: 'https:ssh:git:file', GIT_TERMINAL_PROMPT: '0', ...opts.root ? { GIT_CEILING_DIRECTORIES: path.dirname(opts.root) } : {} } });
 }
 
 export function repoCommit(repo: string): string | null {

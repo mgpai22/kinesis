@@ -614,6 +614,8 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
   const legacy = gitRepo(subjectFile('legacy'), { 'a.ts': 'a\n' });
   fs.writeFileSync(path.join(legacy, 'source.json'), JSON.stringify({ repo: legacy, commit: spawnSync('git', ['-C', legacy, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim() }));
   for (const flag of ['--check', '--merge']) fails(discover('legacy', flag), 'overlaps the repository', `${flag} with an overlapping recorded source`);
+  // --repo with --check, --merge or --map is refused before anything reads the saved source or writes.
+  for (const flag of ['--check', '--merge', '--map']) fails(discover('legacy', flag, '--repo', subjectRepo), 'use the saved source; run .*discover legacy --repo PATH .*first', `${flag} with --repo`);
   assert.deepEqual(['discover-report.json', 'dossier.json'].filter(f => fs.existsSync(path.join(legacy, f))), [], 'a refused --check or --merge wrote into the repository');
   // A repository that moved to a sibling folder: --check names the move instead of a false overlap, and --repo with the
   // new path is checked against the new path only.

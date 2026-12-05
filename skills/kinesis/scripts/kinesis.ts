@@ -19,7 +19,7 @@ import { checkIntake, profileHash, questionHash, stagePrompt, FILES as INTAKE, t
 import { entryBrief, fromStoryboard, insertAt, planGate, planRows, stamp, syncStoryboard, unclaimed, validatePlan,
   type PlanEntry, type PlanFile, type RawChapter, type RawStoryboard, type Where } from './src/plan.ts';
 import { DEVICE, idProblem } from './src/ids.ts';
-import { areaPrompt, checkDossier, DOSSIER_INPUTS, excludeList, splitAreas, inventory, mergeParts, originOf, plural, regularBytes, repoCommit, repoRoot, subjectDir, subjectInputs,
+import { areaPrompt, checkDossier, DOSSIER_INPUTS, excludeList, git, splitAreas, inventory, mergeParts, originOf, plural, regularBytes, repoCommit, repoRoot, subjectDir, subjectInputs,
   type Cite, type Dossier, type DossierResult, type Source } from './src/dossier.ts';
 import { AUDIENCES, checkSeries, DIGEST_ID, formatSeries, readAudience, SERIES_INPUTS, seriesPrompt, type Audience, type Merge, type Series, type SeriesResult, type Video } from './src/series.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
@@ -931,10 +931,10 @@ function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: str
   if (!target) return { path: path.resolve(arg) };
   const { url, name } = target;
   const repos = process.env.KINESIS_REPOS || path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'kinesis', 'repos'), clone = path.join(repos, name);
-  const git = (...args: string[]) => {
-    const r = spawnSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    if (r.status !== 0) throw new Error(`git ${args.filter(a => a !== '--quiet').join(' ')} failed: ${(r.stderr || r.error?.message || '').trim()}`);
-    return r.stdout.trim();
+  const run = (...args: string[]) => {
+    const r = git(args, { isolated: true });
+    if (!r.success) throw new Error(`git ${args.filter(a => a !== '--quiet').join(' ')} failed: ${r.stderr.toString().trim()}`);
+    return r.stdout.toString().trim();
   };
   try {
     if (!lexists(clone)) {
@@ -942,17 +942,17 @@ function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: str
       const tmp = path.join(repos, `.${name}.${randomUUID()}.tmp`);
       fs.mkdirSync(repos, { recursive: true });
       log(`cloning ${url} into ${clone}`);
-      try { git('clone', '--quiet', '--', url, tmp); fs.renameSync(tmp, clone); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+      try { run('clone', '--quiet', '--', url, tmp); fs.renameSync(tmp, clone); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
       return { path: clone, origin: url };
     }
     const st = fs.lstatSync(clone);
     if (!st.isDirectory() || st.isSymbolicLink() || !inside(canonical(repos), canonical(clone))) throw new Error(`${clone} is not a plain folder inside ${repos}; remove it and rerun`);
-    const got = git('-C', clone, 'remote', 'get-url', 'origin');
+    const got = run('-C', clone, 'remote', 'get-url', 'origin');
     if (got !== url) throw new Error(`${clone} is a clone of ${got}, not ${url}; remove it and rerun`);
     if (refresh) {
       log(`fetching ${url} into ${clone}`);
-      git('-C', clone, 'fetch', '--quiet', '--', url, 'HEAD');
-      git('-C', clone, 'checkout', '--quiet', '--detach', 'FETCH_HEAD');
+      run('-C', clone, 'fetch', '--quiet', '--', url, 'HEAD');
+      run('-C', clone, 'checkout', '--quiet', '--detach', 'FETCH_HEAD');
     } else log(`using the clone in ${clone}; --refresh fetches ${url} again`);
   } catch (e) { die(e instanceof Error ? e.message : String(e)); }
   return { path: clone, origin: url };

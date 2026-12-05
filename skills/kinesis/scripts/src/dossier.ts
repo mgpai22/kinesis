@@ -51,9 +51,20 @@ export function subjectDir(root: string, subject: string): string {
   return path.join(root, '_subjects', subject);
 }
 
+// Every git call allows only the https, ssh, git and file transports, reads no system config and never prompts for a
+// password. isolated (clone, fetch, checkout and the origin check) also reads no global config, so url.*.insteadOf
+// cannot rewrite the origin, and runs no hooks.
+const NULL_DEVICE = process.platform === 'win32' ? 'NUL' : '/dev/null';
+const TRANSPORTS = ['protocol.allow=never', 'protocol.https.allow=always', 'protocol.ssh.allow=always', 'protocol.git.allow=always', 'protocol.file.allow=always'];
+export function git(args: string[], opts: { isolated?: boolean; stdin?: Buffer } = {}) {
+  const config = [...TRANSPORTS, ...opts.isolated ? [`core.hooksPath=${NULL_DEVICE}`] : []].flatMap(c => ['-c', c]);
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', ...opts.isolated ? { GIT_CONFIG_GLOBAL: NULL_DEVICE } : {} };
+  return Bun.spawnSync(['git', ...config, ...args], { stdin: opts.stdin ?? 'ignore', stdout: 'pipe', stderr: 'pipe', env });
+}
+
 export function repoCommit(repo: string): string | null {
   try {
-    const result = Bun.spawnSync(['git', '-C', repo, 'rev-parse', 'HEAD'], { stdout: 'pipe', stderr: 'ignore' });
+    const result = git(['-C', repo, 'rev-parse', 'HEAD']);
     const commit = result.stdout.toString().trim();
     return result.success && COMMIT.test(commit) ? commit : null;
   } catch {
@@ -64,7 +75,7 @@ export function repoCommit(repo: string): string | null {
 // The canonical work tree root of the git repository that holds dir, or null outside one. git prints long names on
 // Windows, and canonical() spells every path the CLI compares with it the same way.
 export function repoRoot(dir: string): string | null {
-  const result = Bun.spawnSync(['git', '-C', dir, 'rev-parse', '--show-toplevel'], { stdout: 'pipe', stderr: 'ignore' });
+  const result = git(['-C', dir, 'rev-parse', '--show-toplevel']);
   try { return result.success ? canonical(result.stdout.toString().trim()) : null; } catch { return null; }
 }
 
@@ -76,7 +87,10 @@ export function originOf(arg: string): { url: string; name: string } | null {
   let url: string, host: string, repoPath: string;
   const scp = SCP_ORIGIN.exec(arg);
   if (/^(?:https?|ssh|git|file):\/\//i.test(arg)) {
-    const u = new URL(arg);
+    let u: URL;
+    try { u = new URL(arg); } catch { throw new Error('the value is not a valid URL'); }
+    // A password, or any user name over https (a token), is a credential: refused, and never logged or saved.
+    if (u.password || (/^https?:$/.test(u.protocol) && u.username)) throw new Error('the URL carries credentials; use a URL without them and let git find its credentials itself');
     url = u.href.replace(/\/+$/, '');
     host = u.hostname || 'local';
     repoPath = decodeURIComponent(u.pathname);
@@ -98,7 +112,7 @@ export function originOf(arg: string): { url: string; name: string } | null {
 // read from the repository can point outside it or block like a FIFO in the work tree.
 export interface Blob { path: string; oid: string; size: number }
 export function treeBlobs(repo: string, commit: string): Blob[] {
-  const listed = Bun.spawnSync(['git', '-C', repo, 'ls-tree', '-r', '-l', '-z', '--full-tree', commit], { stdout: 'pipe', stderr: 'pipe' });
+  const listed = git(['-C', repo, 'ls-tree', '-r', '-l', '-z', '--full-tree', commit]);
   if (!listed.success) throw new Error(`git ls-tree ${commit} failed in ${repo}: ${listed.stderr.toString().trim()}`);
   const blobs: Blob[] = [];
   for (const entry of listed.stdout.toString().split('\0')) {
@@ -111,7 +125,7 @@ export function treeBlobs(repo: string, commit: string): Blob[] {
 export function readBlobs(repo: string, oids: string[]): Map<string, Buffer> {
   const out = new Map<string, Buffer>(), wanted = [...new Set(oids)];
   if (!wanted.length) return out;
-  const read = Bun.spawnSync(['git', '-C', repo, 'cat-file', '--batch'], { stdin: Buffer.from(`${wanted.join('\n')}\n`), stdout: 'pipe', stderr: 'pipe' });
+  const read = git(['-C', repo, 'cat-file', '--batch'], { stdin: Buffer.from(`${wanted.join('\n')}\n`) });
   if (!read.success) throw new Error(`git cat-file failed in ${repo}: ${read.stderr.toString().trim()}`);
   const buf = read.stdout;
   for (let at = 0; at < buf.length;) {
@@ -265,7 +279,10 @@ export function mergeParts(dir: string): { parts: number; kept: number; json: st
   const reasons: string[] = [], areas = readAreas(dir, reasons);
   if (!areas) throw new Error(reasons.join(' '));
   const partsDir = path.join(dir, 'parts'), ids = areas.map(a => a.id);
-  const names = fs.existsSync(partsDir) ? fs.readdirSync(partsDir).filter(n => n.endsWith('.json')) : [];
+  // parts/ must be a plain folder of the subject: a link could make the merge read another tree.
+  const partsStat = fs.lstatSync(partsDir, { throwIfNoEntry: false });
+  if (partsStat && (!partsStat.isDirectory() || partsStat.isSymbolicLink())) throw new Error(`${partsDir} is not a plain folder; replace it with one`);
+  const names = partsStat ? fs.readdirSync(partsDir).filter(n => n.endsWith('.json')) : [];
   const missing = ids.filter(id => !names.includes(`${id}.json`)), stray = names.filter(n => !ids.includes(n.slice(0, -5)));
   if (missing.length) reasons.push(`no part for ${missing.map(id => `parts/${id}.json`).join(', ')}; run the reader for each`);
   if (stray.length) reasons.push(`${stray.map(n => `parts/${n}`).join(', ')} names no area in areas.json; remove it`);

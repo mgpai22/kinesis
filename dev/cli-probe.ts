@@ -631,6 +631,12 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
   }
   ok(discover('sub', '--merge'), 'merge');
   assert.equal(JSON.parse(fs.readFileSync(dossier, 'utf8')).summary, 'S');
+  const partsDir = subjectFile('sub', 'parts'), movedParts = path.join(root, 'parts-elsewhere');
+  fs.renameSync(partsDir, movedParts);
+  fs.symlinkSync(movedParts, partsDir, dirLink);
+  fails(discover('sub', '--merge'), 'not a plain folder', 'merge through a linked parts/');
+  if (process.platform === 'win32') fs.rmdirSync(partsDir); else fs.unlinkSync(partsDir);
+  fs.renameSync(movedParts, partsDir);
 }
 // A passing dossier for subject sub, then the audience, a digest-only series and init: init writes only while both
 // checks still cover the current files, audience and commit; made.json is no input; the digest takes no series merges.
@@ -718,6 +724,17 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
   assert.equal(JSON.parse(fs.readFileSync(subjectFile('other', 'source.json'), 'utf8')).commit, otherHead);
   assert.equal(spawnSync('git', ['-C', path.join(repos, otherClone), 'remote', 'set-url', 'origin', url]).status, 0);
   fails(run(['discover', 'other', '--repo', otherUrl, '--out', subjects], { env }), 'is a clone of', 'a cached clone of another origin');
+  // A URL with credentials is refused without echoing or saving them, and a global url.*.insteadOf cannot rewrite an
+  // origin into another repository.
+  const cred = run(['discover', 'cred', '--repo', 'https://user:tok3n@example.invalid/a/b.git', '--out', subjects], { env });
+  fails(cred, 'carries credentials', 'a URL with credentials');
+  assert.doesNotMatch(cred.stdout + cred.stderr, /tok3n/);
+  assert.equal(fs.existsSync(subjectFile('cred')), false, 'a refused URL created its subject folder');
+  const rewriteHome = path.join(root, 'rewrite-home');
+  fs.mkdirSync(rewriteHome);
+  fs.writeFileSync(path.join(rewriteHome, '.gitconfig'), `[url "${pathToFileURL(path.join(root, 'remote')).href}/"]\n\tinsteadOf = file:///nowhere/\n`);
+  const rewriteEnv = { ...env, HOME: rewriteHome, USERPROFILE: rewriteHome, XDG_CACHE_HOME: process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache') };
+  fails(run(['discover', 'rewritten', '--repo', 'file:///nowhere/Probe.git', '--out', subjects], { env: rewriteEnv }), 'git clone .*failed', 'a clone through a global insteadOf rewrite');
 }
 // --draft is kept when the same request is repeated, and reset by --force unless --draft is given again.
 {

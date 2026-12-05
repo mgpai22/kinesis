@@ -307,6 +307,12 @@ for (const enabled of [false, true]) {
   fs.writeFileSync(path.join(root, 'request.txt'), request + '\n');
   ok(cli('intake', work, 'request', '--file', path.join(root, 'request.txt')), 'intake request --file');
   assert.equal(json('intake.json').request, request);
+  // --file takes UTF-8: a BOM and one trailing newline are dropped (the same request again needs no --force); UTF-16 is refused.
+  fs.writeFileSync(path.join(root, 'request-bom.txt'), '\ufeff' + request + '\r\n');
+  ok(cli('intake', work, 'request', '--file', path.join(root, 'request-bom.txt')), 'intake request --file with a UTF-8 BOM');
+  assert.equal(json('intake.json').request, request);
+  fs.writeFileSync(path.join(root, 'request-16.txt'), Buffer.from('\ufeff' + request, 'utf16le'));
+  fails(cli('intake', work, 'request', '--file', path.join(root, 'request-16.txt')), 'is UTF-16 text.*Out-File -Encoding utf8', 'UTF-16 --file');
   fs.writeFileSync(path.join(root, 'blank.txt'), '  \n');
   fails(cli('intake', work, 'request', '--force', '--file', path.join(root, 'blank.txt')), 'usage', 'blank request');
   // Without --draft the fixed depth question is asked at once; -- passes a reply that starts with --.

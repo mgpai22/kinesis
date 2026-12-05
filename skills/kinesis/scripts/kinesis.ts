@@ -469,14 +469,19 @@ function withLock<T>(work: string, fn: () => T): T {
     return fn();
   } finally { release(); }
 }
-// User text, verbatim: the words after the action, or the contents of --file F (one trailing newline dropped).
-// Trimmed only to test for blank input.
+// User text, verbatim: the words after the action, or the contents of --file F. The file must be UTF-8: a UTF-8 BOM is
+// dropped, and so is one trailing newline. UTF-16 (the default of Windows PowerShell 5.1 Out-File and >) is refused,
+// since decoding it as UTF-8 would store NULs. Trimmed only to test for blank input.
 function userText(words: string[], o: Options, usage: string) {
   const file = option(o, 'file');
   if (file !== undefined && words.length) die(`give the text or --file, not both\n${usage}`);
   let t = words.join(' ');
   if (file !== undefined) {
-    try { t = fs.readFileSync(file, 'utf8').replace(/\r?\n$/, ''); } catch (e) { die(`cannot read ${file}: ${(e as Error).message}`); }
+    let b: Buffer;
+    try { b = fs.readFileSync(file); } catch (e) { die(`cannot read ${file}: ${(e as Error).message}`); }
+    const resave = 'Save it as UTF-8; in Windows PowerShell 5.1 write it with Out-File -Encoding utf8.';
+    if ((b[0] === 0xff && b[1] === 0xfe) || (b[0] === 0xfe && b[1] === 0xff) || b.includes(0)) die(`${file} is UTF-16 text, and --file takes UTF-8. ${resave}`);
+    try { t = new TextDecoder('utf-8', { fatal: true }).decode(b).replace(/\r?\n$/, ''); } catch { die(`${file} is not valid UTF-8. ${resave}`); }
   }
   if (!t.trim()) die(usage);
   return t;
@@ -1498,6 +1503,8 @@ questions a light-model subagent drafts) in their own words, and a light-model s
 depth.json, which sets the term budget. Once intake.json exists, terms and tts refuse until intake passes; a
 project without intake.json uses the strict newcomer budget. intake prints each question with its version; answer
 needs that version and refuses a reply when the question changed since. -- ends the options: later arguments are text.
+--file F reads UTF-8 text (a BOM is fine) and drops one trailing newline; UTF-16 is refused (Windows PowerShell 5.1:
+write the file with Out-File -Encoding utf8).
 plan.json is optional; once present, tts and final refuse while a chapter is new, unwritten, stale or out of order.
 Switches (--force, --prune, --skip-audit, …) take no value. --skip-audit skips only the term audit.
 Storyboard music: { enabled, volume, seed, mood, file }. Moods: calm, curious, tense, resolve; a chapter

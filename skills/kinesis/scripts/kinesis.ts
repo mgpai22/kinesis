@@ -1008,7 +1008,12 @@ function keepApart(subjectDirPath: string, repo: string) {
 function savedSource(subject: string, dir: string): Source {
   const saved = readJSON<Partial<Source>>(path.join(dir, 'source.json'));
   if (typeof saved?.repo !== 'string' || typeof saved.commit !== 'string') die(`no repository recorded for ${subject}. ${discoverStart(subject)}`);
-  if (!lexists(saved.repo)) die(`the repository recorded for ${subject}, ${saved.repo}, no longer exists; if it moved, run ${cli('discover', subject, '--repo', 'PATH', ...rootArgs())}`);
+  if (!lexists(saved.repo)) {
+    // The rerun keeps the saved --exclude prefixes; a cloned source reruns from its origin, which re-creates the clone.
+    const repoArgs = typeof saved.origin === 'string' ? ['--repo', saved.origin] : ['--repo', 'PATH'];
+    const exclude = Array.isArray(saved.exclude) && saved.exclude.length ? ['--exclude', saved.exclude.join(',')] : [];
+    die(`the repository recorded for ${subject}, ${saved.repo}, no longer exists; if it moved, run ${cli('discover', subject, ...repoArgs, ...exclude, ...rootArgs())}`);
+  }
   keepApart(dir, saved.repo);
   return { repo: saved.repo, commit: saved.commit, exclude: Array.isArray(saved.exclude) ? saved.exclude : [], ...typeof saved.origin === 'string' ? { origin: saved.origin } : {} };
 }

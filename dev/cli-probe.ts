@@ -617,15 +617,17 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
   // --repo with --check, --merge or --map is refused before anything reads the saved source or writes.
   for (const flag of ['--check', '--merge', '--map']) fails(discover('legacy', flag, '--repo', subjectRepo), 'use the saved source; run .*discover legacy --repo PATH .*first', `${flag} with --repo`);
   assert.deepEqual(['discover-report.json', 'dossier.json'].filter(f => fs.existsSync(path.join(legacy, f))), [], 'a refused --check or --merge wrote into the repository');
-  // A repository that moved to a sibling folder: --check names the move instead of a false overlap, and --repo with the
-  // new path is checked against the new path only.
-  const before = gitRepo(path.join(root, 'moving-a'), { 'a.ts': 'a\n' }), after = path.join(root, 'moving-b');
-  ok(discover('moving', '--repo', before), 'discover before the move');
+  // A repository that moved to a sibling folder: --check names the move instead of a false overlap, and the printed
+  // recovery, with the new path, keeps the saved --exclude prefixes and is checked against the new path only.
+  const before = gitRepo(path.join(root, 'moving-a'), { 'a.ts': 'a\n', 'b/b.ts': 'b\n', 'c/c.ts': 'c\n' }), after = path.join(root, 'moving-b');
+  ok(discover('moving', '--repo', before, '--exclude', 'b,c'), 'discover before the move');
   fs.renameSync(before, after);
   const moved = discover('moving', '--check');
-  fails(moved, 'no longer exists; if it moved, run .*discover moving --repo PATH', 'check after the repository moved');
+  fails(moved, "no longer exists; if it moved, run .*discover moving --repo PATH --exclude '?b,c", 'check after the repository moved');
   assert.doesNotMatch(moved.stderr, /overlaps/);
-  ok(discover('moving', '--repo', after), 'discover --repo with the moved repository');
+  const recovery = moved.stderr.match(/run ((?:sh|&) .*discover moving --repo PATH .*)$/m)![1]!.replace(' PATH ', ` '${after}' `);
+  ok(process.platform === 'win32' ? spawnSync('powershell.exe', ['-NoProfile', '-Command', recovery], { encoding: 'utf8' }) : spawnSync('sh', ['-c', recovery], { encoding: 'utf8' }), 'the printed recovery with the new path');
+  assert.deepEqual(JSON.parse(fs.readFileSync(subjectFile('moving', 'source.json'), 'utf8')).exclude, ['b', 'c']);
   assert.equal(fs.existsSync(path.join(subjectRepo, 'out')), false, 'discover wrote inside the repository');
   fails(discover('nosuch', '--check'), 'discover nosuch --repo PATH', 'check of an unknown subject');
   assert.equal(fs.existsSync(subjectFile('nosuch')), false, 'a refused check created the subject folder');

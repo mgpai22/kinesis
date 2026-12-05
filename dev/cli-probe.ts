@@ -12,6 +12,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fishTextHash, takeHash } from '../skills/kinesis/scripts/src/tts.ts';
 import { canonical } from '../skills/kinesis/scripts/src/fsx.ts';
+import { SERIES_REQUEST } from '../skills/kinesis/scripts/src/series.ts';
 import { spokenWords } from '../skills/kinesis/scripts/src/words.ts';
 import type { Storyboard } from '../skills/kinesis/scripts/src/types.ts';
 import { DEPTH_QUESTION, intakeHash, profileHash, questionHash, requestHash, type DepthProfile, type Intake } from '../skills/kinesis/scripts/src/intake.ts';
@@ -718,7 +719,16 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   // Once series --full asked for the full series, a digest-only series.json fails its check.
   ok(series('sub', '--full'), 'series --full');
   fails(series('sub', '--check'), 'series --full asked for the full series', 'a digest-only plan after series --full');
-  ok(series('sub'), 'back to a digest-only request');
+  // A bare series keeps the full request, --full --check honors it, and the recovery for a missing plan repeats it.
+  ok(series('sub'), 'a bare series after --full');
+  assert.equal(JSON.parse(fs.readFileSync(subjectFile('sub', SERIES_REQUEST), 'utf8')).full, true, 'a bare series narrowed a full request');
+  assert.match(fs.readFileSync(subjectFile('sub', 'series-prompt.md'), 'utf8'), /Plan the digest and the full series/);
+  fails(series('sub', '--full', '--check'), 'series --full asked for the full series', 'series --full --check on a digest-only plan');
+  const planned = fs.readFileSync(subjectFile('sub', 'series.json'));
+  fs.rmSync(subjectFile('sub', 'series.json'));
+  fails(series('sub', '--check'), 'Run .* series sub --full --out', 'check without series.json after --full');
+  fs.writeFileSync(subjectFile('sub', 'series.json'), planned);
+  ok(series('sub', '--digest'), 'series --digest narrows the request');
   ok(series('sub', '--check'), 'series --check after the digest-only request');
   // Another audience voids the series check; a new commit voids both.
   ok(series('sub', '--audience', 'contributor', '--said', 'I work on it'), 'change the audience');

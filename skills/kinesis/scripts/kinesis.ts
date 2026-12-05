@@ -115,7 +115,7 @@ const option = (o: Options, key: string): string | undefined => {
 // argument to that option. --key= gives an empty value (PowerShell 5.1 drops --key "").
 function parseArgs(argv: string[]) {
   const pos: string[] = [], o: Options = {};
-  const flags: Record<string, true> = { plain: true, force: true, 'skip-audit': true, 'no-check': true, check: true, 'no-stitch': true, final: true, keep: true, install: true, prune: true, first: true, draft: true, merge: true, map: true, full: true, refresh: true };
+  const flags: Record<string, true> = { plain: true, force: true, 'skip-audit': true, 'no-check': true, check: true, 'no-stitch': true, final: true, keep: true, install: true, prune: true, first: true, draft: true, merge: true, map: true, full: true, digest: true, refresh: true };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === '--') { pos.push(...argv.slice(i + 1)); break; }
@@ -893,7 +893,12 @@ function topicMap(dir: string, subject: string) {
 // The one question asked at the start, while discovery runs; SKILL.md gives the same words.
 const audienceQuestion = (subject: string) => `Do you want to learn ${subject} as a user, a power user, or a developer/contributor, and what do you already know about it?`;
 function cmdSeries(pos: string[], o: Options) {
-  const subject = subjectOf(pos[1]), dir = subjectFolder(subject), seriesFile = path.join(dir, 'series.json'), checkCmd = cli('series', subject, '--check', ...rootArgs());
+  const subject = subjectOf(pos[1]), dir = subjectFolder(subject), seriesFile = path.join(dir, 'series.json');
+  // The scope is the saved request unless --full or --digest changes it, so a bare series or a printed command never
+  // narrows a full-series request.
+  if (o.full && o.digest) die('--full and --digest exclude each other');
+  const full = o.full ? true : o.digest ? false : readJSON<{ full?: unknown }>(path.join(dir, SERIES_REQUEST))?.full === true;
+  const scope = full ? ['--full'] : [], checkCmd = cli('series', subject, ...scope, '--check', ...rootArgs());
   const audienceCmd = cli('series', subject, '--audience', '<user|power-user|contributor>', "--said=<the user's words>", ...rootArgs());
   const asked = option(o, 'audience'), said = option(o, 'said');
   // The audience can be recorded while discovery still runs, before any dossier exists.
@@ -906,8 +911,9 @@ function cmdSeries(pos: string[], o: Options) {
     if (!lexists(path.join(dir, 'dossier.json'))) return;
   }
   if (!lexists(path.join(dir, 'dossier.json'))) die(`no dossier.json for ${subject}. ${discoverStart(subject)}`);
+  if (o.full || o.digest) putFile(path.join(dir, SERIES_REQUEST), JSON.stringify({ full }, null, 2));
   if (o.check) {
-    if (!lexists(seriesFile)) die(`no series.json for ${subject}. Run ${cli('series', subject, ...rootArgs())} and give the prompt it prints to a fresh-context subagent, then run ${checkCmd}.`);
+    if (!lexists(seriesFile)) die(`no series.json for ${subject}. Run ${cli('series', subject, ...scope, ...rootArgs())} and give the prompt it prints to a fresh-context subagent, then run ${checkCmd}.`);
     const report = checkSeries(dir);
     putFile(path.join(dir, 'series-report.json'), JSON.stringify(report, null, 2));
     console.table({ status: report.pass ? 'PASS' : 'FAIL', digest: `${report.digestMinutes} min, ${plural(report.digestTopics, 'topic')}, distinctions ${report.digestDistinctions}`,
@@ -925,8 +931,8 @@ function cmdSeries(pos: string[], o: Options) {
   const audience = readAudience(dir);
   if (!audience) die(`no audience for ${subject}. Unless the user's request already names a role, ask them: "${audienceQuestion(subject)}" Then run ${audienceCmd}.`);
   const file = path.join(dir, 'series-prompt.md');
-  putFile(file, seriesPrompt(subject, fs.readFileSync(methodFile, 'utf8'), dir, audience.audience, !!o.full));
-  putFile(path.join(dir, SERIES_REQUEST), JSON.stringify({ full: !!o.full }, null, 2));
+  putFile(file, seriesPrompt(subject, fs.readFileSync(methodFile, 'utf8'), dir, audience.audience, full));
+  putFile(path.join(dir, SERIES_REQUEST), JSON.stringify({ full }, null, 2));
   console.log(file);
   log(`give ${file} to a fresh-context subagent that writes ${seriesFile}, then run ${checkCmd}`);
 }

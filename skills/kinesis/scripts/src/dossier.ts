@@ -166,13 +166,13 @@ function lineCount(data: Buffer) {
 
 // --exclude prefixes as repository paths: "./src", "src/", "src//x" and "src\\x" name the folders src and src/x. Each
 // item is trimmed, and must be a path inside the repository that does not start with -, so a printed --exclude=<value>
-// reads back as the same list.
+// reads back as the same list. Empty items, as after a trailing comma, are skipped; a value with no item is refused.
 export function excludeList(raw: string): string[] {
-  if (!raw.trim()) throw new Error('--exclude needs path prefixes, for example --exclude=docs/old,src/gen');
-  return raw.split(',').map(item => {
+  const items = raw.split(',').filter(item => item.trim());
+  if (!items.length) throw new Error('--exclude needs path prefixes, for example --exclude=docs/old,src/gen');
+  return items.map(item => {
     const x = item.trim().replaceAll('\\', '/'), normal = path.posix.normalize(x).replace(/^(\.\/)+|\/+$/g, '');
-    const why = !x ? 'is empty'
-      : /[\u0000-\u001f\u007f]/.test(x) ? 'holds a control character'
+    const why = /[\u0000-\u001f\u007f]/.test(x) ? 'holds a control character'
       : x.startsWith('/') || DRIVE.test(x) ? 'is an absolute path'
       : x.split('/').includes('..') ? 'has a .. segment'
       : !normal || normal === '.' ? 'names the whole repository'
@@ -736,7 +736,8 @@ if (import.meta.main) {
     put('src2/b.ts', 'changed\n'.repeat(9)); put('lib/c.ts', 'local edit\n'); put('new.ts', 'untracked\n');
     if (posix) { fs.rmSync(path.join(repo, 'tests', 'unit', 't.ts')); assert.ok(Bun.spawnSync(['mkfifo', path.join(repo, 'tests', 'unit', 't.ts')]).success); }
     assert.deepEqual(excludeList(' ./src/ , src2//x\\y ,src '), ['src', 'src2/x/y', 'src']);
-    for (const [bad, why] of [['', 'needs path prefixes'], ['  ', 'needs path prefixes'], ['a,,b', 'is empty'], ['--', 'starts with -'], ['./-x', 'starts with -'],
+    assert.deepEqual(excludeList('a,,b,'), ['a', 'b']);
+    for (const [bad, why] of [['', 'needs path prefixes'], ['  ', 'needs path prefixes'], [' , ,', 'needs path prefixes'], ['--', 'starts with -'], ['./-x', 'starts with -'],
       ['../up', 'has a \\.\\. segment'], ['a/../b', 'has a \\.\\. segment'], ['/abs', 'absolute path'], ['C:/x', 'absolute path'], ['a\u0007b', 'control character'], ['.', 'whole repository']]) {
       assert.throws(() => excludeList(bad!), new RegExp(why!), `--exclude ${JSON.stringify(bad)}`);
     }

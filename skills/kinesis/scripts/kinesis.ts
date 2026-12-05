@@ -1069,15 +1069,16 @@ function cmdDiscover(pos: string[], o: Options) {
   const sourceFile = path.join(dir, 'source.json');
   let source: Source;
   if (repoArg !== undefined) {
+    // Every argument is checked before sourceRepo touches the clone cache.
+    let exclude: string[] = [];
+    const rawExclude = option(o, 'exclude');
+    try { exclude = rawExclude === undefined ? [] : excludeList(rawExclude); } catch (e) { die(e instanceof Error ? e.message : String(e)); }
     const { path: given, origin } = sourceRepo(repoArg, !!o.refresh), repo = repoRoot(given);
     if (!repo) die(`--repo ${given} is not in a git repository; discover reads a git repository at its HEAD commit`);
     const commit = repoCommit(repo);
     if (!commit) die(`${repo} has no commit yet; discover reads a git repository at its HEAD commit`);
     keepApart(dir, repo);
     if (repo !== canonical(given)) log(`using the repository root ${repo}; --exclude leaves parts of it out`);
-    let exclude: string[] = [];
-    const rawExclude = option(o, 'exclude');
-    try { exclude = rawExclude === undefined ? [] : excludeList(rawExclude); } catch (e) { die(e instanceof Error ? e.message : String(e)); }
     source = { repo, commit, exclude, ...origin ? { origin } : {} };
     fs.mkdirSync(dir, { recursive: true });
     putFile(sourceFile, JSON.stringify(source, null, 2));

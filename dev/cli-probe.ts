@@ -794,7 +794,7 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   assert.equal(spawnSync('git', ['clone', '--quiet', '--bare', subjectRepo, bare]).status, 0);
   const env = { ...process.env, KINESIS_REPOS: repos };
   const clone = (...args: string[]) => run(['discover', 'cloned', '--repo', url, ...args, '--out', subjects], { env });
-  const commit = () => JSON.parse(fs.readFileSync(subjectFile('cloned', 'source.json'), 'utf8')) as { repo: string; commit: string; origin: string };
+  const commit = () => JSON.parse(fs.readFileSync(subjectFile('cloned', 'source.json'), 'utf8')) as { repo: string; commit: string; origin: string; exclude: string[] };
   const first = clone();
   ok(first, 'discover a git URL');
   assert.match(first.stdout, /cloning /);
@@ -810,8 +810,14 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   ok(again, 'discover the same URL again');
   assert.match(again.stdout, /using the clone/);
   assert.equal(commit().commit, before, 'a reused clone fetched without --refresh');
-  ok(clone('--refresh'), 'discover --refresh');
+  // Arguments are checked before the cache is touched: a bad --exclude leaves the cached checkout where it was.
+  const cachedHead = () => spawnSync('git', ['-C', path.join(repos, cached!), 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+  fails(clone('--refresh', '--exclude=../x'), 'has a \\.\\. segment', '--refresh with a bad --exclude');
+  assert.equal(cachedHead(), before, 'a refused --exclude advanced the cached checkout');
+  // A trailing comma is tolerated, as in earlier versions.
+  ok(clone('--refresh', '--exclude=docs,'), 'discover --refresh');
   assert.notEqual(commit().commit, before, '--refresh did not fetch');
+  assert.deepEqual([cachedHead(), commit().exclude], [commit().commit, ['docs']]);
   // Another origin with the same last two path parts gets a clone of its own and its own commit; a cached clone whose
   // origin is another URL is refused rather than used.
   const otherBare = path.join(root, 'elsewhere', 'remote', 'Probe.git'), otherUrl = pathToFileURL(otherBare).href;

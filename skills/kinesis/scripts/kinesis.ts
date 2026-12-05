@@ -494,7 +494,7 @@ function cmdInit(pos: string[], o: Options) {
   if (chosen) {
     putFile(path.join(work, 'topic.md'), subjectBrief(chosen));
     const chosenAudience = readAudience(subjectFolder(chosen.subject));
-    const record: SubjectRecord = { subject: chosen.subject, folder: canonical(subjectFolder(chosen.subject)),
+    const record: SubjectRecord = { subject: chosen.subject, root: canonical(conceptRoot()),
       ...chosen.kind === 'topic' ? { topic: chosen.topic.id } : { video: chosen.video.id }, audience: chosenAudience?.audience ?? null, said: chosenAudience?.said ?? null };
     putFile(path.join(work, 'subject.json'), JSON.stringify(record, null, 2));
     log(`topic: ${path.join(work, 'topic.md')}`);
@@ -1623,20 +1623,21 @@ function publish(work: string, sb: Storyboard, keep: boolean) {
   fs.rmSync(work, { recursive: true, force: true });
   fs.rmSync(draft, { recursive: true, force: true });
 }
-// work/subject.json: the dossier video init chose, its subject folder, and the audience reply in force at init. Intake
-// and final read it, so a later audience or another output root changes neither.
-interface SubjectRecord { subject: string; folder: string; topic?: string; video?: string; audience: Audience | null; said: string | null }
+// work/subject.json: the dossier video init chose, the canonical output root that holds its subject, and the audience
+// reply in force at init. Intake and final read it, so a later audience or another output root changes neither.
+interface SubjectRecord { subject: string; root: string; topic?: string; video?: string; audience: Audience | null; said: string | null }
 function readSubjectRecord(work: string): SubjectRecord | null {
   const r = readJSON<Partial<SubjectRecord>>(path.join(work, 'subject.json'));
-  return r && typeof r.subject === 'string' && SLUG.test(r.subject) && typeof r.folder === 'string' ? r as SubjectRecord : null;
+  return r && typeof r.subject === 'string' && SLUG.test(r.subject) && typeof r.root === 'string' ? r as SubjectRecord : null;
 }
-// A video made from a dossier goes in the subject's made.json, which no check hashes, so recording it voids nothing.
+// A video made from a dossier goes in the subject's made.json, which no check hashes, so recording it voids nothing. The
+// folder is <root>/_subjects/<subject> as init found it, links inside the root included, and it must resolve inside it.
 function recordMade(work: string, file: string) {
   const record = readSubjectRecord(work);
   if (!record || !(record.topic || record.video)) return;
-  const dir = record.folder, st = fs.lstatSync(dir, { throwIfNoEntry: false });
-  if (!st?.isDirectory() || st.isSymbolicLink() || path.basename(dir) !== record.subject || path.basename(path.dirname(dir)) !== '_subjects') {
-    return void log(`not recorded in made.json: ${dir} is not the subject folder of ${record.subject}`);
+  const dir = subjectDir(record.root, record.subject), real = realExisting(dir);
+  if (!lexists(dir) || !inside(realExisting(record.root), real) || !fs.statSync(dir).isDirectory()) {
+    return void log(`not recorded in made.json: ${dir} is not a subject folder inside ${record.root}`);
   }
   const made = readJSON<{ topics?: Record<string, string>; videos?: Record<string, string> }>(path.join(dir, 'made.json'), {});
   if (record.topic) (made.topics ??= {})[record.topic] = file;

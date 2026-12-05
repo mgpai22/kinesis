@@ -846,6 +846,12 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   assert.doesNotMatch(hijacked.stdout + hijacked.stderr, /s3cr3tok/, 'the error printed a configured URL with credentials');
   assert.deepEqual(fs.readdirSync(empty), [], 'a refused clone stayed in the cache');
   ok(run(['discover', 'hijack', '--repo', url, '--out', subjects], { env: { ...env, KINESIS_REPOS: empty } }), 'a retry without the global setting');
+  // A cache inside an unrelated repository: its local remote.kinesis-source.url is not the user's config for the clone,
+  // so the preflight ignores it, as git clone does; the global setting above is still refused.
+  const enclosing = gitRepo(path.join(root, 'enclosing'), { 'e.txt': 'e\n' });
+  assert.equal(spawnSync('git', ['-C', enclosing, 'config', 'remote.kinesis-source.url', otherUrl]).status, 0);
+  ok(run(['discover', 'enclosed', '--repo', url, '--out', subjects], { cwd: enclosing, env: { ...env, KINESIS_REPOS: path.join(enclosing, 'cache') } }), 'a cache inside an unrelated repository');
+  assert.equal(JSON.parse(fs.readFileSync(subjectFile('enclosed', 'source.json'), 'utf8')).origin, url);
 }
 // final records the video in made.json when _subjects is a link to a folder inside the output root.
 {

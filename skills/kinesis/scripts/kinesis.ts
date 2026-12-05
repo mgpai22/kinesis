@@ -949,14 +949,18 @@ function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: str
   try { target = lexists(path.resolve(arg)) ? null : originOf(arg); } catch (e) { die(`--repo: ${e instanceof Error ? e.message : String(e)}`); }
   if (!target) return { path: path.resolve(arg) };
   const { url, name } = target;
-  const repos = process.env.KINESIS_REPOS || path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'kinesis', 'repos'), clone = path.join(repos, name);
+  const repos = path.resolve(process.env.KINESIS_REPOS || path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'kinesis', 'repos')), clone = path.join(repos, name);
+  try { fs.mkdirSync(repos, { recursive: true }); } catch (e) { die(`cannot create the clone cache ${repos}: ${e instanceof Error ? e.message : String(e)}`); }
+  // Every git call here runs in the cache root and never looks above it for a repository, so the config the preflight
+  // reads is the config the clone uses, wherever discover was started and wherever the cache lives.
+  const root = canonical(repos);
   const run = (...args: string[]) => {
-    const r = git(args, { remote: true });
+    const r = git(args, { remote: true, root });
     if (!r.success) throw new Error(`git ${args.filter(a => a !== '--quiet').join(' ')} failed: ${r.stderr.toString().trim()}`);
     return r.stdout.toString().trim();
   };
   // A configured URL can carry credentials, so these errors count and point, and never print one.
-  const configured = (at: string) => git(['-C', at, 'config', '--get-all', `remote.${SOURCE_REMOTE}.url`]).stdout.toString().split('\n').slice(0, -1);
+  const configured = (at: string) => git(['-C', at, 'config', '--get-all', `remote.${SOURCE_REMOTE}.url`], { root }).stdout.toString().split('\n').slice(0, -1);
   const conflict = (count: number) => new Error(`remote.${SOURCE_REMOTE}.url is set elsewhere in your git config (${plural(count, 'value')}, where the clone needs only ${url}); `
     + `remove the extra one (git config --show-origin --get-all remote.${SOURCE_REMOTE}.url shows where) and any old clone at ${clone}, then rerun`);
   const verify = (at: string) => {
@@ -968,9 +972,8 @@ function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: str
   try {
     if (!lexists(clone)) {
       const tmp = path.join(repos, `.${name}.${randomUUID()}.tmp`);
-      fs.mkdirSync(repos, { recursive: true });
       // git clone fetches from a remote.kinesis-source.url the user's config already holds, so refuse one first.
-      const preset = configured(repos);
+      const preset = configured(root);
       if (preset.length) throw conflict(preset.length + 1);
       log(`cloning ${url} into ${clone}`);
       try {
@@ -981,7 +984,7 @@ function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: str
       return { path: clone, origin: url };
     }
     const st = fs.lstatSync(clone);
-    if (!st.isDirectory() || st.isSymbolicLink() || !inside(canonical(repos), canonical(clone))) throw new Error(`${clone} is not a plain folder inside ${repos}; remove it and rerun`);
+    if (!st.isDirectory() || st.isSymbolicLink() || !inside(root, canonical(clone))) throw new Error(`${clone} is not a plain folder inside ${repos}; remove it and rerun`);
     verify(clone);
     if (refresh) {
       log(`fetching ${url} into ${clone}`);

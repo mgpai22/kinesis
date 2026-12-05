@@ -955,18 +955,23 @@ function sourceRepo(arg: string, refresh: boolean): { path: string; origin?: str
     if (!r.success) throw new Error(`git ${args.filter(a => a !== '--quiet').join(' ')} failed: ${r.stderr.toString().trim()}`);
     return r.stdout.toString().trim();
   };
+  // A configured URL can carry credentials, so these errors count and point, and never print one.
+  const configured = (at: string) => git(['-C', at, 'config', '--get-all', `remote.${SOURCE_REMOTE}.url`]).stdout.toString().split('\n').slice(0, -1);
+  const conflict = (count: number) => new Error(`remote.${SOURCE_REMOTE}.url is set elsewhere in your git config (${plural(count, 'value')}, where the clone needs only ${url}); `
+    + `remove the extra one (git config --show-origin --get-all remote.${SOURCE_REMOTE}.url shows where) and any old clone at ${clone}, then rerun`);
   const verify = (at: string) => {
-    const urls = git(['-C', at, 'config', '--get-all', `remote.${SOURCE_REMOTE}.url`]).stdout.toString().split('\n').slice(0, -1);
-    if (urls.length !== 1 || urls[0] !== url) {
-      throw new Error(`remote.${SOURCE_REMOTE}.url in ${clone} reads ${JSON.stringify(urls)}, not only ${url}; remove any remote.${SOURCE_REMOTE}.url from your git config and any old clone at ${clone}, then rerun`);
-    }
+    const urls = configured(at);
+    if (urls.length !== 1 || urls[0] !== url) throw conflict(urls.length);
     const effective = run('-C', at, 'remote', 'get-url', SOURCE_REMOTE), expected = run('-C', at, 'ls-remote', '--get-url', url);
-    if (effective !== expected) throw new Error(`${clone} fetches from ${effective}, but ${url} leads to ${expected}; remove the clone and rerun`);
+    if (effective !== expected) throw new Error(`${clone} no longer fetches from where ${url} leads, after your url.*.insteadOf rules; remove the clone and rerun`);
   };
   try {
     if (!lexists(clone)) {
       const tmp = path.join(repos, `.${name}.${randomUUID()}.tmp`);
       fs.mkdirSync(repos, { recursive: true });
+      // git clone fetches from a remote.kinesis-source.url the user's config already holds, so refuse one first.
+      const preset = configured(repos);
+      if (preset.length) throw conflict(preset.length + 1);
       log(`cloning ${url} into ${clone}`);
       try {
         run('clone', '--quiet', '--origin', SOURCE_REMOTE, '--', url, tmp);

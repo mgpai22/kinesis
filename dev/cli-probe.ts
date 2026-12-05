@@ -808,7 +808,9 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   const otherHead = spawnSync('git', ['-C', otherBare, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
   assert.equal(JSON.parse(fs.readFileSync(subjectFile('other', 'source.json'), 'utf8')).commit, otherHead);
   assert.equal(spawnSync('git', ['-C', path.join(repos, otherClone), 'remote', 'set-url', 'kinesis-source', url]).status, 0);
-  fails(run(['discover', 'other', '--repo', otherUrl, '--out', subjects], { env }), 'remote\\.kinesis-source\\.url .* not only', 'a cached clone of another origin');
+  const mismatch = run(['discover', 'other', '--repo', otherUrl, '--out', subjects], { env });
+  fails(mismatch, 'remote\\.kinesis-source\\.url is set elsewhere in your git config \\(1 value', 'a cached clone of another origin');
+  assert.ok(!(mismatch.stdout + mismatch.stderr).includes(`${url} `) && !(mismatch.stdout + mismatch.stderr).includes(`${url})`), 'the error printed the configured URL');
   // A URL with credentials is refused without echoing or saving them. The user's own url.*.insteadOf applies, as in their
   // shell, while the clone still records and checks the URL discover was given.
   const cred = run(['discover', 'cred', '--repo', 'https://user:tok3n@example.invalid/a/b.git', '--out', subjects], { env });
@@ -834,8 +836,10 @@ const fullDossier = { subject: 'sub', ...allPart, topics: [{ ...allPart.topics[0
   assert.equal(JSON.parse(fs.readFileSync(subjectFile('globals', 'source.json'), 'utf8')).commit, head);
   ok(run(['discover', 'globals', '--repo', url, '--out', subjects], { env: { ...env, KINESIS_REPOS: fresh, GIT_CONFIG_GLOBAL: globals } }), 'reuse beside the same globals');
   const hijack = path.join(root, 'hijack.gitconfig'), empty = path.join(root, 'repos-empty');
-  fs.writeFileSync(hijack, `[remote "kinesis-source"]\n\turl = ${otherUrl}\n`);
-  fails(run(['discover', 'hijack', '--repo', url, '--out', subjects], { env: { ...env, KINESIS_REPOS: empty, GIT_CONFIG_GLOBAL: hijack } }), 'remote\\.kinesis-source\\.url', 'a global remote.kinesis-source.url');
+  fs.writeFileSync(hijack, `[remote "kinesis-source"]\n\turl = https://user:s3cr3tok@example.invalid/team/Probe.git\n`);
+  const hijacked = run(['discover', 'hijack', '--repo', url, '--out', subjects], { env: { ...env, KINESIS_REPOS: empty, GIT_CONFIG_GLOBAL: hijack } });
+  fails(hijacked, 'remote\\.kinesis-source\\.url is set elsewhere in your git config \\(2 values', 'a global remote.kinesis-source.url');
+  assert.doesNotMatch(hijacked.stdout + hijacked.stderr, /s3cr3tok/, 'the error printed a configured URL with credentials');
   assert.deepEqual(fs.readdirSync(empty), [], 'a refused clone stayed in the cache');
   ok(run(['discover', 'hijack', '--repo', url, '--out', subjects], { env: { ...env, KINESIS_REPOS: empty } }), 'a retry without the global setting');
 }

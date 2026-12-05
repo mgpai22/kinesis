@@ -19,7 +19,7 @@ import { checkIntake, profileHash, questionHash, stagePrompt, FILES as INTAKE, t
 import { entryBrief, fromStoryboard, insertAt, planGate, planRows, stamp, syncStoryboard, unclaimed, validatePlan,
   type PlanEntry, type PlanFile, type RawChapter, type RawStoryboard, type Where } from './src/plan.ts';
 import { DEVICE, idProblem } from './src/ids.ts';
-import { areaPrompt, checkDossier, discoverPrompt, splitAreas, dossierHash, inventory, mergeParts, repoCommit, subjectDir, type Cite, type Dossier, type DossierResult, type Source } from './src/dossier.ts';
+import { areaPrompt, checkDossier, discoverPrompt, excludeList, splitAreas, dossierHash, inventory, mergeParts, repoCommit, subjectDir, type Cite, type Dossier, type DossierResult, type Source } from './src/dossier.ts';
 import { AUDIENCES, checkSeries, DIGEST_ID, formatSeries, readAudience, type Audience, seriesHash, seriesPrompt, type Series, type SeriesResult, type Video } from './src/series.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
 import { launchChromium } from './src/browser.ts';
@@ -920,7 +920,8 @@ function cmdDiscover(pos: string[], o: Options) {
   if (repoArg !== undefined) {
     const repo = path.resolve(repoArg);
     if (!fs.existsSync(repo) || !fs.statSync(repo).isDirectory()) die(`--repo ${repo} is not an existing directory`);
-    const exclude = (option(o, 'exclude') ?? '').split(',').map(x => x.trim().replaceAll('\\', '/')).filter(Boolean);
+    let exclude: string[] = [];
+    try { exclude = excludeList(option(o, 'exclude') ?? ''); } catch (e) { die(e instanceof Error ? e.message : String(e)); }
     source = { repo, commit: repoCommit(repo), exclude };
     putFile(sourceFile, JSON.stringify(source, null, 2));
   } else {
@@ -937,7 +938,7 @@ function cmdDiscover(pos: string[], o: Options) {
   putFile(file, base);
   if (source.commit === null) return void console.log(file);
   let units;
-  try { units = inventory(source.repo, source.exclude ?? []); } catch (e) { die(e instanceof Error ? e.message : String(e)); }
+  try { units = inventory(source.repo, source.commit, source.exclude ?? []); } catch (e) { die(e instanceof Error ? e.message : String(e)); }
   putFile(path.join(dir, 'inventory.json'), JSON.stringify(units, null, 2));
   const areas = splitAreas(units), promptDir = path.join(dir, 'prompts');
   fs.rmSync(promptDir, { recursive: true, force: true });

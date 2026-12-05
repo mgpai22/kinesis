@@ -1,5 +1,7 @@
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 export interface Cite { path: string; line: number; quote: string }
@@ -42,8 +44,10 @@ const INTERVIEW_FIELDS = ['audience', 'goal', 'remember', 'compare', 'scope', 'w
 const DISTINCTION_FIELDS = ['what', 'why', 'baseline', 'rival', 'rivalDoes'] as const satisfies readonly (keyof Distinction)[];
 const TOPIC_FIELDS = ['area', 'title', 'question', 'example', 'signal'] as const satisfies readonly (keyof Topic)[];
 const BINARY_EXT = /\.(png|jpe?g|gif|webp|svg|ico|bmp|mp4|webm|mov|mp3|wav|ogg|woff2?|ttf|otf|eot|exe|dll|so|dylib|a|o|zip|gz|tgz|xz|7z|pdf|wasm|bin|lock|sum)$/i;
-const VENDORED = new Set(['vendor', 'node_modules', 'third_party', 'thirdparty', '.git']);
-const UNIT_DEPTH = 3;
+const VENDORED = new Set(['vendor', 'vendored', 'node_modules', 'bower_components', 'third_party', 'third-party', 'thirdparty', '.git']);
+const FIXTURES = new Set(['fixtures', 'snapshots', '__snapshots__', 'testdata']);
+const UNIT_DEPTH = 3, MAX_BLOB = 1 << 20, SNIFF = 8000;
+export const ROOT_UNIT = '(root)';
 
 export function subjectDir(root: string, subject: string): string {
   return path.join(root, '_subjects', subject);
@@ -59,22 +63,73 @@ export function repoCommit(repo: string): string | null {
   }
 }
 
-// The units a dossier must account for, from git-tracked files: every folder holding text files (code, rules, prompts,
-// config), cut to UNIT_DEPTH segments, and every Markdown page under a docs folder or at the root. Binary files, vendored
-// folders and the --exclude prefixes are left out.
-export function inventory(repo: string, exclude: string[]): Unit[] {
-  const listed = Bun.spawnSync(['git', '-C', repo, 'ls-files', '-z'], { stdout: 'pipe', stderr: 'pipe' });
-  if (!listed.success) throw new Error(`git ls-files failed in ${repo}: ${listed.stderr.toString().trim()}`);
-  const units = new Map<string, Unit>();
-  for (const file of listed.stdout.toString().split('\0')) {
-    const parts = file.split('/');
-    if (!file || parts.some(p => VENDORED.has(p)) || exclude.some(x => file === x || file.startsWith(x.replace(/\/?$/, '/')))) continue;
-    const docs = file.toLowerCase().endsWith('.md') && (parts.length === 1 || parts.slice(0, -1).some(p => p.toLowerCase() === 'docs'));
-    if (!docs && (BINARY_EXT.test(file) || parts.length === 1)) continue;
-    const id = docs ? file : parts.slice(0, Math.min(UNIT_DEPTH, parts.length - 1)).join('/');
+// One regular file tracked at a commit. Symlinks (mode 120000) and submodules (160000) are never listed, so nothing
+// read from the repository can point outside it or block like a FIFO in the work tree.
+export interface Blob { path: string; oid: string; size: number }
+export function treeBlobs(repo: string, commit: string): Blob[] {
+  const listed = Bun.spawnSync(['git', '-C', repo, 'ls-tree', '-r', '-l', '-z', '--full-tree', commit], { stdout: 'pipe', stderr: 'pipe' });
+  if (!listed.success) throw new Error(`git ls-tree ${commit} failed in ${repo}: ${listed.stderr.toString().trim()}`);
+  const blobs: Blob[] = [];
+  for (const entry of listed.stdout.toString().split('\0')) {
+    const m = /^(100644|100755) blob ([0-9a-f]+) +(\d+)\t(.+)$/s.exec(entry);
+    if (m) blobs.push({ oid: m[2]!, size: Number(m[3]), path: m[4]! });
+  }
+  return blobs;
+}
+// The contents of the given blobs, by object id, from one git cat-file --batch run.
+export function readBlobs(repo: string, oids: string[]): Map<string, Buffer> {
+  const out = new Map<string, Buffer>(), wanted = [...new Set(oids)];
+  if (!wanted.length) return out;
+  const read = Bun.spawnSync(['git', '-C', repo, 'cat-file', '--batch'], { stdin: Buffer.from(`${wanted.join('\n')}\n`), stdout: 'pipe', stderr: 'pipe' });
+  if (!read.success) throw new Error(`git cat-file failed in ${repo}: ${read.stderr.toString().trim()}`);
+  const buf = read.stdout;
+  for (let at = 0; at < buf.length;) {
+    const nl = buf.indexOf(10, at), [oid = '', type, size] = buf.subarray(at, nl).toString().split(' ');
+    if (type === 'missing' || size === undefined) { at = nl + 1; continue; }
+    out.set(oid, buf.subarray(nl + 1, nl + 1 + Number(size)));
+    at = nl + 2 + Number(size);
+  }
+  return out;
+}
+function lineCount(data: Buffer) {
+  let n = 0;
+  for (let at = data.indexOf(10); at >= 0; at = data.indexOf(10, at + 1)) n++;
+  return n + (data.length && data.at(-1) !== 10 ? 1 : 0);
+}
+
+// --exclude prefixes as repository paths: "./src", "src/", "src//x" and "src\\x" name the folders src and src/x.
+export function excludeList(raw: string): string[] {
+  return raw.split(',').map(x => path.posix.normalize(x.trim().replaceAll('\\', '/')).replace(/^(\.\/)+|\/+$/g, '')).filter(x => x && x !== '.').map(x => {
+    if (x === '..' || x.startsWith('../') || x.startsWith('/') || DRIVE.test(x)) throw new Error(`--exclude ${JSON.stringify(x)} must be a path inside the repository`);
+    return x;
+  });
+}
+
+// Vendored code, test fixtures (fixtures, snapshots or testdata below a test folder, and Go's testdata anywhere) and
+// the --exclude prefixes teach nothing about the subject itself.
+function leftOut(file: string, exclude: string[]) {
+  const lower = file.toLowerCase().split('/');
+  return lower.some(p => VENDORED.has(p))
+    || lower.some((p, i) => FIXTURES.has(p) && (p === 'testdata' || lower.slice(0, i).some(q => q === 'test' || q === 'tests')))
+    || exclude.some(x => file === x || file.startsWith(`${x}/`));
+}
+
+// The units a dossier must account for, from the regular files tracked at the commit: every folder holding text files
+// (code, rules, prompts, config), cut to UNIT_DEPTH segments, every Markdown page under a docs folder or at the root,
+// and (root) for the other text files at the root. A file is binary when its first bytes hold a NUL, as git decides.
+// ponytail: files over MAX_BLOB (1 MiB) are never read and count as data; read them in chunks if a unit ever hides there.
+export function inventory(repo: string, commit: string, exclude: string[]): Unit[] {
+  const kept = treeBlobs(repo, commit).filter(b => b.size <= MAX_BLOB && !BINARY_EXT.test(b.path) && !leftOut(b.path, exclude));
+  const bytes = readBlobs(repo, kept.map(b => b.oid)), units = new Map<string, Unit>();
+  for (const blob of kept) {
+    const data = bytes.get(blob.oid);
+    if (!data || data.subarray(0, SNIFF).includes(0)) continue;
+    const parts = blob.path.split('/');
+    const docs = /\.md$/i.test(blob.path) && (parts.length === 1 || parts.slice(0, -1).some(p => p.toLowerCase() === 'docs'));
+    const id = docs ? blob.path : parts.length === 1 ? ROOT_UNIT : parts.slice(0, Math.min(UNIT_DEPTH, parts.length - 1)).join('/');
     const unit = units.get(id) ?? { id, kind: docs ? 'docs' : 'folder', files: 0, lines: 0 };
     unit.files++;
-    try { unit.lines += fs.readFileSync(path.join(repo, file), 'utf8').split('\n').length; } catch { /* deleted in the work tree */ }
+    unit.lines += lineCount(data);
     units.set(id, unit);
   }
   return [...units.values()].sort((a, b) => a.id.localeCompare(b.id));
@@ -462,4 +517,31 @@ export function checkDossier(dir: string): DossierResult {
 
   result.pass = reasons.length === 0;
   return result;
+}
+
+if (import.meta.main) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kinesis-dossier-')), repo = path.join(tmp, 'repo'), posix = process.platform !== 'win32';
+  const git = (...args: string[]) => {
+    const r = Bun.spawnSync(['git', '-C', repo, '-c', 'user.name=k', '-c', 'user.email=k@k', '-c', 'commit.gpgsign=false', ...args], { stdout: 'pipe', stderr: 'pipe' });
+    assert.ok(r.success, r.stderr.toString());
+    return r.stdout.toString().trim();
+  };
+  const put = (rel: string, data: string | Uint8Array) => { fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true }); fs.writeFileSync(path.join(repo, rel), data); };
+  try {
+    // The inventory reads regular blobs at the commit: root files form (root), binary is found by content, vendored
+    // folders in any case and test fixtures are left out, and --exclude ./src keeps src2.
+    put('main.go', 'package main\n'); put('README.md', '# r\n'); put('src/a.ts', 'one\ntwo\n'); put('src2/b.ts', 'x');
+    put('Vendor/lib/x.js', 'v\n'); put('tests/fixtures/f.txt', 'f\n'); put('tests/unit/t.ts', 't\n'); put('data/blob.dat', new Uint8Array([1, 0, 2]));
+    if (posix) { fs.mkdirSync(path.join(repo, 'docs')); fs.symlinkSync(path.join(tmp, 'outside.md'), path.join(repo, 'docs', 'link.md')); fs.writeFileSync(path.join(tmp, 'outside.md'), 'a\nb\nc\n'); }
+    git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'one');
+    const commit = git('rev-parse', 'HEAD');
+    // The work tree no longer matters: a dirty file and a FIFO in place of a tracked file change nothing and never block.
+    put('src2/b.ts', 'changed\n'.repeat(9));
+    if (posix) { fs.rmSync(path.join(repo, 'tests', 'unit', 't.ts')); assert.ok(Bun.spawnSync(['mkfifo', path.join(repo, 'tests', 'unit', 't.ts')]).success); }
+    assert.deepEqual(excludeList(' ./src/ , src2//x\\y ,'), ['src', 'src2/x/y']);
+    assert.throws(() => excludeList('../up'), /inside the repository/);
+    const units = inventory(repo, commit, excludeList('./src'));
+    assert.deepEqual(units.map(u => [u.id, u.files, u.lines]), [[ROOT_UNIT, 1, 1], ['README.md', 1, 1], ['src2', 1, 1], ['tests/unit', 1, 1]]);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  console.log('dossier ok');
 }

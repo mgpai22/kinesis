@@ -221,7 +221,7 @@ export function checkIntake(work: string, cmd: Cmd): IntakeResult {
   const changed = unanswered.filter(id => intake.answers[id] && text(intake.answers[id]!.text));
   if (unanswered.length) {
     if (changed.length) reasons.push(`These questions changed after the user answered them; ask again: ${changed.join(', ')}.`);
-    reasons.push(`Ask the user, word for word, and record each reply with ${cmd('intake', 'answer', '<id>', '<their words>')}: ${unanswered.join(', ')}.`);
+    reasons.push(`Ask the user, word for word, and record each reply with ${cmd('intake', 'answer', '<id>', '--q', '<version>', '<their words>')}, using the version printed with the question: ${unanswered.join(', ')}.`);
     return res('answers', { intake, questions, unanswered, changed });
   }
   const fp = read(join(work, FILES.profile));

@@ -312,7 +312,10 @@ for (const enabled of [false, true]) {
   // Without --draft the fixed depth question is asked at once; -- passes a reply that starts with --.
   const asked = cli('intake', work);
   assert.match(asked.stdout, /\[depth\] In your own words/);
-  ok(cli('intake', work, 'answer', 'depth', '--', '--deep: endpoints and JSON bodies'), 'answer after --');
+  const versionOf = (out: string, id: string) => out.match(new RegExp(`\\[${id}\\][^[]*version (\\w+)`))![1]!;
+  assert.equal(versionOf(asked.stdout, 'depth'), questionHash(DEPTH_QUESTION));
+  fails(cli('intake', work, 'answer', 'depth', 'no version'), 'usage', 'answer without --q');
+  ok(cli('intake', work, 'answer', 'depth', '--q', versionOf(asked.stdout, 'depth'), '--', '--deep: endpoints and JSON bodies'), 'answer after --');
   assert.equal(json('intake.json').answers.depth.text, '--deep: endpoints and JSON bodies');
   assert.equal(json('intake.json').answers.depth.q, questionHash(DEPTH_QUESTION));
   fs.writeFileSync(f('depth.json'), '{}');
@@ -324,7 +327,7 @@ for (const enabled of [false, true]) {
   assert.match(read('intake-prompt.md'), /explain the Suno API and stems/);
   // A malformed questions file is a clear error with the next step, never a stack trace.
   fs.writeFileSync(f('intake-questions.json'), '{"questions":{}}');
-  const bad = cli('intake', work, 'answer', 'goal', 'x');
+  const bad = cli('intake', work, 'answer', 'goal', '--q', 'x', 'x');
   fails(bad, 'no questions to answer yet', 'answer with malformed questions');
   noTrace(bad, 'answer with malformed questions');
   fs.writeFileSync(f('intake-questions.json'), '{"questions":');
@@ -334,9 +337,17 @@ for (const enabled of [false, true]) {
   const goal = { id: 'goal', ask: 'What will you build?', hints: ['a remixer'] };
   fs.writeFileSync(f('intake-questions.json'), JSON.stringify({ requestHash: requestHash('another'), questions: [goal] }));
   assert.match(cli('intake', work, '--check').stdout, /drafted for another request/);
-  fs.writeFileSync(f('intake-questions.json'), JSON.stringify({ requestHash: requestHash('explain the Suno API and stems'), questions: [goal] }));
-  ok(cli('intake', work, 'answer', 'depth', 'endpoint level, I write code'), 'answer depth');
-  ok(cli('intake', work, 'answer', 'goal', 'a stem remixer'), 'answer goal');
+  const qfile = (q: object) => fs.writeFileSync(f('intake-questions.json'), JSON.stringify({ requestHash: requestHash('explain the Suno API and stems'), questions: [q] }));
+  qfile(goal);
+  const questionsShown = cli('intake', work).stdout;
+  // A question reworded between showing and recording refuses the reply, which answers the old wording.
+  qfile({ ...goal, ask: 'What must never appear?' });
+  const kept = read('intake.json');
+  fails(cli('intake', work, 'answer', 'goal', '--q', versionOf(questionsShown, 'goal'), 'pricing'), 'goal changed since version', 'answer to a reworded question');
+  assert.equal(read('intake.json'), kept, 'a refused answer changed intake.json');
+  qfile(goal);
+  ok(cli('intake', work, 'answer', 'depth', '--q', versionOf(questionsShown, 'depth'), 'endpoint level, I write code'), 'answer depth');
+  ok(cli('intake', work, 'answer', 'goal', '--q', versionOf(questionsShown, 'goal'), 'a stem remixer'), 'answer goal');
   // A reworded question voids its reply.
   fs.writeFileSync(f('intake-questions.json'), JSON.stringify({ requestHash: requestHash('explain the Suno API and stems'), questions: [{ ...goal, ask: 'What will you ship?' }] }));
   const reworded = cli('intake', work);

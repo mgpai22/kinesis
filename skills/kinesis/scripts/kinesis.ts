@@ -485,15 +485,18 @@ function intakeRequest(work: string, pos: string[], o: Options) {
   putFile(got.f, JSON.stringify({ request, draft, answers: same && cur!.answers && typeof cur!.answers === 'object' ? cur!.answers : {} }, null, 2));
 }
 function intakeAnswer(work: string, pos: string[], o: Options) {
-  const id = pos[3], usage = `usage: ${cli('intake', work, 'answer', '<id>', "<the user's words>")}, or --file F in place of the words`;
-  if (!id) die(usage);
+  const id = pos[3], usage = `usage: ${cli('intake', work, 'answer', '<id>', '--q', '<version>', "<the user's words>")}, or --file F in place of the words. ${cli('intake', work)} prints each question with its version.`;
+  const version = option(o, 'q');
+  if (!id || !version) die(usage);
   const r = checkIntake(work, cmdFor(work));
   if (!r.questions) die(`no questions to answer yet (stage: ${r.stage}).\n${r.reasons.join('\n')}`);
   const q = r.questions.find(x => x.id === id);
   if (!q) die(`no question ${id} (have: ${r.questions.map(x => x.id).join(', ')})`);
+  // The reply is bound to the question the user saw: the version printed with it. A question reworded since then
+  // refuses the reply, and rewording it later voids the reply.
+  if (version !== questionHash(q)) die(`question ${id} changed since version ${version} was shown, so this reply may answer another question; nothing was recorded. Run ${cli('intake', work)}, ask the user the question as printed now, and record the reply with its new version.`);
   const words = userText(pos.slice(4), o, usage), intake = r.intake!;
-  // The reply is bound to the question as shown; rewording the question later voids it.
-  putFile(under(work, INTAKE.intake), JSON.stringify({ ...intake, answers: { ...intake.answers, [id]: { q: questionHash(q), text: words } } }, null, 2));
+  putFile(under(work, INTAKE.intake), JSON.stringify({ ...intake, answers: { ...intake.answers, [id]: { q: version, text: words } } }, null, 2));
 }
 function cmdIntake(pos: string[], o: Options) {
   const work = workDir(pos[1]);
@@ -508,6 +511,7 @@ function cmdIntake(pos: string[], o: Options) {
       console.log(`\n[${q.id}] ${q.ask}${q.why ? `  (${q.why})` : ''}`);
       if (q.hints?.length) console.log(`  examples: ${q.hints.join(' | ')}`);
       console.log(!r.unanswered.includes(q.id) ? `  answered: ${a!.text}` : r.changed.includes(q.id) ? '  (the question changed after it was answered; ask again)' : '  (unanswered)');
+      console.log(`  version ${questionHash(q)}: record with ${cli('intake', work, 'answer', q.id, '--q', questionHash(q), "<the user's words>")}`);
     }
     console.log('');
   }
@@ -1440,7 +1444,7 @@ const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>; native Windo
   help
   doctor [--install]
   init <slug|workdir> --title "Title" [--plain]
-  intake <slug> [request ("…" | --file F) [--draft] [--force] | answer <id> ("…" | --file F)] [--check]
+  intake <slug> [request ("…" | --file F) [--draft] [--force] | answer <id> --q <version> ("…" | --file F)] [--check]
   plan <slug> [show <id> | add <id> --title T --question Q [--depth D] [--after ID|--before ID|--first]
               | set <id> [--title T] [--question Q] [--depth D | --depth=] | must|avoid <id> "point" | unmust|unavoid <id> <n>
               | move <id> --after ID|--before ID|--first | rm <id> | sync [--prune] | done <id,…|all> | import [--force]]
@@ -1458,7 +1462,8 @@ const HELP = `kinesis (run as sh <skill>/scripts/kinesis <command>; native Windo
 Every new video starts with intake: the user answers the fixed depth question (and, with --draft, up to four
 questions a light-model subagent drafts) in their own words, and a light-model subagent turns the answers into
 depth.json, which sets the term budget. Once intake.json exists, terms and tts refuse until intake passes; a
-project without intake.json uses the strict newcomer budget. -- ends the options: later arguments are text.
+project without intake.json uses the strict newcomer budget. intake prints each question with its version; answer
+needs that version and refuses a reply when the question changed since. -- ends the options: later arguments are text.
 plan.json is optional; once present, tts and final refuse while a chapter is new, unwritten, stale or out of order.
 Switches (--force, --prune, --skip-audit, …) take no value. --skip-audit skips only the term audit.
 Storyboard music: { enabled, volume, seed, mood, file }. Moods: calm, curious, tense, resolve; a chapter

@@ -37,8 +37,8 @@ On Windows, ask the user to close the video in any player before `final` or `ren
 
 1. **Intake (every new video).** Run `init <slug> --title "Title"`, then `intake <slug> request "<the user's request, verbatim>"`. Put the request in a file and pass `--file F` instead when it holds quotes or `& | < > ^`, which shells change. Add `--draft` when the request names a specific product, API, tool or workflow.
    - With `--draft`, give `work/intake-prompt.md` to a fresh-context subagent on the **lightest model your agent offers**; [harnesses.md](references/harnesses.md) says how to pick one. It writes `work/intake-questions.json` with up to four more questions. Do not draft them yourself. Without subagents, ask the user to paste the prompt into a new session on a small model and save the JSON reply.
-   - Run `intake <slug>`. It prints the questions, always starting with the fixed `depth` question. Ask the user each one word for word, with its example hints, using your agent's way of asking the user a question. Never answer for the user, never carry a depth over from another video, and never infer it from the request.
-   - Record each reply verbatim with `intake <slug> answer <id> "<their words>"`. Use `--file F` for a reply with quotes or `& | < > ^`, and put `--` before a reply that starts with `--`. A reply belongs to the question as it was shown. If a question changes, `intake` asks for that reply again.
+   - Run `intake <slug>`. It prints the questions, always starting with the fixed `depth` question, each with a version. Ask the user each one word for word, with its example hints, using your agent's way of asking the user a question. Never answer for the user, never carry a depth over from another video, and never infer it from the request.
+   - Record each reply verbatim with `intake <slug> answer <id> --q <version> "<their words>"`, using the version printed with the question you asked. Use `--file F` for a reply with quotes or `& | < > ^`, and put `--` before a reply that starts with `--`. If the question changed after you showed it, `answer` refuses: run `intake <slug>`, ask the new wording, and record the reply with the new version.
    - Run `intake <slug>` again. Give the new `work/intake-prompt.md` to a fresh light-model subagent. It writes `work/depth.json`: a summary, what the viewer already knows, what to explain, cover or skip, what may appear on screen (code, requests…), the term budget and, if the user gave one, the length in minutes.
    - Run `intake <slug> --check`. Show the user the printed profile, and redo the answers if they disagree. A new request needs `request --force`, which also deletes the old questions, replies and profile.
    - Once `intake.json` exists, `terms`, `tts` and `final` refuse until intake passes. A project made before intake existed has no `intake.json` and keeps the strict newcomer budget.
@@ -166,7 +166,7 @@ Use local assets only. `init` copies KaTeX and its fonts into `work/runtime/kate
 |---|---|
 | `doctor [--install]` | Check Bun, ffmpeg, Chromium, the Fish key, and Fish reachability |
 | `init <slug\|workdir> --title "…" [--plain]` | Create the storyboard and local runtime |
-| `intake <slug> [request "…" [--draft] [--force] \| answer <id> "…"] [--file F] [--check]` | Run the per-video clarifying questions and depth profile |
+| `intake <slug> [request "…" [--draft] [--force] \| answer <id> --q <version> "…"] [--file F] [--check]` | Run the per-video clarifying questions and depth profile |
 | `plan <slug> …` | Steer the chapter outline (see Plan API) |
 | `terms <slug>` / `terms <slug> --check` | Prepare the fresh-context term audit / enforce it |
 | `scaffold <slug>` | Create one starter scene per chapter |

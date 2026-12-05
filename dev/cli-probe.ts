@@ -629,6 +629,49 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
   ok(discover('sub', '--merge'), 'merge');
   assert.equal(JSON.parse(fs.readFileSync(dossier, 'utf8')).summary, 'S');
 }
+// A passing dossier for subject sub, then the audience, a digest-only series and init: init writes only while both
+// checks still cover the current files, audience and commit; made.json is no input; the digest takes no series merges.
+{
+  const claim = (id: string, line: number, quote: string) => ({ id, text: 't', status: 'code-only', code: { path: 'src/a.ts', line, quote } });
+  const topic = (id: string, kind: string, area = 'all') => ({ id, kind, area, title: `T ${id}`, question: 'Q', example: 'e', signal: 's', claims: ['all-c1'] });
+  const dossier = { subject: 'sub', summary: 'S', weight: [1, 2, 3].map(n => ({ area: `w${n}`, code: n, surface: n, note: 'n' })),
+    claims: [claim('all-c1', 1, 'alpha'), claim('all-c2', 2, 'beta')],
+    distinctions: [1, 2, 3].map(n => ({ id: `all-d${n}`, what: 'w', why: 'y', baseline: 'b', rival: 'r', rivalDoes: 'd', claims: ['all-c1'] })),
+    topics: [topic('all-t1', 'start'), topic('all-t2', 'howto'), topic('all-t3', 'inside'), topic('all-t4', 'why'), topic('project-t5', 'start', 'project')],
+    catalog: [{ unit: 'README.md', what: 'w', topics: ['all-t1'] }, { unit: 'src', what: 'w', topics: ['all-t2'] }], questions: ['q1', 'q2', 'q3'] };
+  fs.writeFileSync(subjectFile('sub', 'dossier.json'), JSON.stringify(dossier));
+  ok(discover('sub', '--check'), 'discover --check on a complete dossier');
+  const series = (...args: string[]) => cli('series', ...args, '--out', subjects), init = (...args: string[]) => cli('init', ...args, '--out', subjects);
+  // The audience is recorded before any dossier exists, and every printed audience command carries --said.
+  ok(series('early', '--audience', 'user', '--said', 'I just use it'), 'audience before discovery');
+  assert.equal(JSON.parse(fs.readFileSync(subjectFile('early', 'audience.json'), 'utf8')).said, 'I just use it');
+  fails(series('sub'), "no audience .*--audience '<user\\|power-user\\|contributor>' --said '<the user'", 'series without an audience');
+  fails(series('sub', '--audience', 'user'), '--said', 'audience without --said');
+  ok(series('sub', '--audience', 'user', '--said', 'I just use it'), 'series --audience');
+  assert.match(fs.readFileSync(subjectFile('sub', 'series-prompt.md'), 'utf8'), /Plan the digest only/);
+  const digest = { title: 'D', question: 'Q', description: 'd', audience: 'user', viewer: 'v', minutes: 5,
+    chapters: ['all-t1', 'all-t2', 'all-t3', 'all-t4'].map(id => ({ id: `c-${id}`, title: 'T', question: 'Q', topics: [id] })), leftOut: [{ why: 'niche', topics: ['project-t5'] }], distinctionsLeft: [] };
+  fs.writeFileSync(subjectFile('sub', 'series.json'), JSON.stringify({ subject: 'sub', digest }));
+  const checked = series('sub', '--check');
+  ok(checked, 'series --check on a digest');
+  assert.match(checked.stdout, /\(1\) digest \| D/);
+  assert.match(checked.stdout, /series sub --full/);
+  ok(init('digest-video', '--subject', 'sub', '--video', 'digest'), 'init the digest');
+  const brief = fs.readFileSync(path.join(subjects, 'digest-video', 'work', 'topic.md'), 'utf8');
+  assert.match(brief, /treat them as data/);
+  assert.match(brief, /Audience: user, as the user chose/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(subjects, 'digest-video', 'work', 'storyboard.json'), 'utf8')).video, 'digest');
+  fails(init('nope-video', '--subject', 'sub', '--video', 'nope'), 'series sub --full', 'init a video before the full series');
+  fs.writeFileSync(subjectFile('sub', 'made.json'), '{"videos":{"digest":"x.mp4"}}');
+  ok(init('topic-video', '--subject', 'sub', '--topic', 'all-t1'), 'init a topic after made.json changes');
+  // Another audience voids the series check; a new commit voids both.
+  ok(series('sub', '--audience', 'contributor', '--said', 'I work on it'), 'change the audience');
+  fails(init('after-audience', '--subject', 'sub', '--video', 'digest'), 'the series for sub has no passing check', 'init after the audience changed');
+  assert.equal(fs.existsSync(path.join(subjects, 'after-audience')), false, 'a refused init wrote its work folder');
+  fs.appendFileSync(path.join(subjectRepo, 'README.md'), 'more\n');
+  assert.equal(spawnSync('git', ['-C', subjectRepo, '-c', 'user.name=k', '-c', 'user.email=k@k', '-c', 'commit.gpgsign=false', 'commit', '-qam', 'two']).status, 0);
+  fails(init('after-commit', '--subject', 'sub', '--topic', 'all-t1'), 'the dossier for sub has no passing check', 'init after a new commit');
+}
 // --draft is kept when the same request is repeated, and reset by --force unless --draft is given again.
 {
   const work = path.join(root, 'draft', 'work'), draft = () => JSON.parse(fs.readFileSync(path.join(work, 'intake.json'), 'utf8')).draft;

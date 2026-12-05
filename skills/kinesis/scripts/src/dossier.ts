@@ -10,13 +10,13 @@ export interface Claim { id: string; text: string; status: ClaimStatus; code?: C
 export interface Weight { area: string; code: number; surface: number; note: string }
 export interface Distinction { id: string; what: string; why: string; baseline: string; rival: string; rivalDoes: string; claims: string[] }
 export type TopicKind = 'start' | 'howto' | 'inside' | 'why';
-export interface Topic { id: string; kind: TopicKind; area: string; title: string; question: string; example: string; signal: string; claims: string[]; status: 'proposed' | 'chosen' | 'made'; video?: string }
+export interface Topic { id: string; kind: TopicKind; area: string; title: string; question: string; example: string; signal: string; claims: string[] }
 export interface CatalogEntry { unit: string; what: string; topics: string[]; measuredBy?: string[]; skip?: string }
 export interface Dossier { subject: string; summary: string; weight: Weight[]; claims: Claim[]; distinctions: Distinction[]; topics: Topic[]; catalog: CatalogEntry[]; questions: string[] }
 export interface Source { repo: string; commit: string; exclude?: string[] }
 export interface Unit { id: string; kind: 'folder' | 'docs'; files: number; lines: number }
 export interface Area { id: string; units: string[] }
-export interface DossierResult { pass: boolean; stale: boolean; claims: number; verified: number; contradicted: number; distinctions: number; topics: number; kinds: string; areas: number; units: number; covered: number; dossierHash: string; reasons: string[] }
+export interface DossierResult { pass: boolean; stale: boolean; claims: number; verified: number; contradicted: number; distinctions: number; topics: number; kinds: string; areas: number; units: number; covered: number; inputs: string; reasons: string[] }
 
 const DOSSIER_SHAPE = `interface Cite { path: string; line: number; quote: string }
 type ClaimStatus = 'verified' | 'docs-only' | 'code-only' | 'contradicted';
@@ -24,7 +24,7 @@ interface Claim { id: string; text: string; status: ClaimStatus; code?: Cite; do
 interface Weight { area: string; code: number; surface: number; note: string }
 interface Distinction { id: string; what: string; why: string; baseline: string; rival: string; rivalDoes: string; claims: string[] }
 type TopicKind = 'start' | 'howto' | 'inside' | 'why';
-interface Topic { id: string; kind: TopicKind; area: string; title: string; question: string; example: string; signal: string; claims: string[]; status: 'proposed' | 'chosen' | 'made'; video?: string }
+interface Topic { id: string; kind: TopicKind; area: string; title: string; question: string; example: string; signal: string; claims: string[] }
 // One entry per unit of inventory.json: what the unit is, the topics that teach it, the bench or test suites that measure it,
 // or skip with the reason it teaches nothing on its own.
 interface CatalogEntry { unit: string; what: string; topics: string[]; measuredBy?: string[]; skip?: string }
@@ -37,7 +37,6 @@ const LINE_BREAK = /\r?\n/;
 const SEPARATOR = /[\\/]/;
 const CLAIM_STATUSES: readonly string[] = ['verified', 'docs-only', 'code-only', 'contradicted'] satisfies ClaimStatus[];
 const TOPIC_KINDS = ['start', 'howto', 'inside', 'why'] as const satisfies readonly TopicKind[];
-const TOPIC_STATUSES: readonly string[] = ['proposed', 'chosen', 'made'] satisfies Topic['status'][];
 const DISTINCTION_FIELDS = ['what', 'why', 'baseline', 'rival', 'rivalDoes'] as const satisfies readonly (keyof Distinction)[];
 const TOPIC_FIELDS = ['area', 'title', 'question', 'example', 'signal'] as const satisfies readonly (keyof Topic)[];
 const BINARY_EXT = /\.(png|jpe?g|gif|webp|svg|ico|bmp|mp4|webm|mov|mp3|wav|ogg|woff2?|ttf|otf|eot|exe|dll|so|dylib|a|o|zip|gz|tgz|xz|7z|pdf|wasm|bin|lock|sum)$/i;
@@ -287,8 +286,20 @@ export function mergeParts(dir: string): { parts: number; kept: number; json: st
   return { parts: areas.length, kept: Object.values(kept).reduce((n, l) => n + l.length, 0), json };
 }
 
-export function dossierHash(dir: string): string {
-  return createHash('sha1').update(fs.readFileSync(path.join(dir, 'dossier.json'))).digest('hex');
+// A regular file's bytes, else null: a link may point anywhere and a FIFO would block.
+export function regularBytes(file: string): Buffer | null {
+  try { return fs.lstatSync(file).isFile() ? fs.readFileSync(file) : null; } catch { return null; }
+}
+
+// What a passing check vouches for: the named subject files and the repository's HEAD. init recomputes it, so a new
+// commit, another audience or any edit since the check voids the check. made.json is not an input.
+export const DOSSIER_INPUTS = ['source.json', 'inventory.json', 'areas.json', 'dossier.json'];
+export function subjectInputs(dir: string, names: string[]): string {
+  const hash = createHash('sha1');
+  for (const name of names) hash.update(`${name}\0`).update(regularBytes(path.join(dir, name)) ?? 'missing').update('\0');
+  let repo: unknown;
+  try { repo = JSON.parse(regularBytes(path.join(dir, 'source.json'))?.toString('utf8') ?? 'null')?.repo; } catch { /* no source, hashed as missing above */ }
+  return hash.update(typeof repo === 'string' ? repoCommit(repo) ?? 'no commit' : 'no repository').digest('hex');
 }
 
 // The prompt for one area's reader, with one output file. Paths, unit names and exclusions come from the repository or
@@ -447,7 +458,7 @@ function checkCatalog(dir: string, catalog: unknown, topicIds: Set<string>, resu
 }
 
 export function checkDossier(dir: string): DossierResult {
-  const result: DossierResult = { pass: false, stale: false, claims: 0, verified: 0, contradicted: 0, distinctions: 0, topics: 0, kinds: '', areas: 0, units: 0, covered: 0, dossierHash: '', reasons: [] };
+  const result: DossierResult = { pass: false, stale: false, claims: 0, verified: 0, contradicted: 0, distinctions: 0, topics: 0, kinds: '', areas: 0, units: 0, covered: 0, inputs: subjectInputs(dir, DOSSIER_INPUTS), reasons: [] };
   const reasons = result.reasons;
   const source = readSource(dir, reasons);
   if (source) {
@@ -459,7 +470,6 @@ export function checkDossier(dir: string): DossierResult {
   }
   const read = readJSONFile(path.join(dir, 'dossier.json'), reasons);
   if (!read.ok) return result;
-  result.dossierHash = createHash('sha1').update(read.bytes).digest('hex');
   const data = read.data;
   if (!record(data)) {
     reasons.push('dossier.json must contain a JSON object.');
@@ -575,7 +585,6 @@ export function checkDossier(dir: string): DossierResult {
       const count = typeof kind === 'string' ? kindCounts.get(kind) : undefined;
       if (typeof kind !== 'string' || count === undefined) reasons.push(`${at}.kind must be one of ${TOPIC_KINDS.join(', ')}.`);
       else kindCounts.set(kind, count + 1);
-      if (typeof topic.status !== 'string' || !TOPIC_STATUSES.includes(topic.status)) reasons.push(`${at}.status must be one of ${TOPIC_STATUSES.join(', ')}.`);
       for (const field of TOPIC_FIELDS) if (!nonempty(topic[field])) reasons.push(`${at}.${field} must be a non-empty string.`);
       if (nonempty(topic.area)) {
         areas.add(topic.area);

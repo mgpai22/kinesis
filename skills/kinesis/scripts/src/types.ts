@@ -36,6 +36,7 @@ export interface Storyboard {
   chapters: Chapter[];
   subject?: string;
   topic?: string;
+  video?: string;   // a series video id, or digest; final records the published path for it in the subject's made.json
 }
 
 // work/audio/<id>/<gen>/take.json. Times are seconds from the start of that chapter's take (no lead added).

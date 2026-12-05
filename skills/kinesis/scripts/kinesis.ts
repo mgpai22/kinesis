@@ -19,8 +19,9 @@ import { checkIntake, profileHash, questionHash, stagePrompt, FILES as INTAKE, t
 import { entryBrief, fromStoryboard, insertAt, planGate, planRows, stamp, syncStoryboard, unclaimed, validatePlan,
   type PlanEntry, type PlanFile, type RawChapter, type RawStoryboard, type Where } from './src/plan.ts';
 import { DEVICE, idProblem } from './src/ids.ts';
-import { areaPrompt, checkDossier, excludeList, splitAreas, dossierHash, inventory, mergeParts, plural, repoCommit, repoRoot, subjectDir, type Cite, type Dossier, type DossierResult, type Source } from './src/dossier.ts';
-import { AUDIENCES, checkSeries, DIGEST_ID, formatSeries, readAudience, type Audience, seriesHash, seriesPrompt, type Series, type SeriesResult, type Video } from './src/series.ts';
+import { areaPrompt, checkDossier, DOSSIER_INPUTS, excludeList, splitAreas, inventory, mergeParts, plural, regularBytes, repoCommit, repoRoot, subjectDir, subjectInputs,
+  type Cite, type Dossier, type DossierResult, type Source } from './src/dossier.ts';
+import { AUDIENCES, checkSeries, DIGEST_ID, formatSeries, readAudience, SERIES_INPUTS, seriesPrompt, type Audience, type Merge, type Series, type SeriesResult, type Video } from './src/series.ts';
 import { musicBed, duckFilter, MOODS } from './src/music.ts';
 import { launchChromium } from './src/browser.ts';
 import { pins, readPinned, renameOverSync } from './src/fsx.ts';
@@ -113,7 +114,7 @@ const option = (o: Options, key: string): string | undefined => {
 // so user text that starts with -- passes through. --key= gives an empty value (PowerShell 5.1 drops --key "").
 function parseArgs(argv: string[]) {
   const pos: string[] = [], o: Options = {};
-  const flags: Record<string, true> = { plain: true, force: true, 'skip-audit': true, 'no-check': true, check: true, 'no-stitch': true, final: true, keep: true, install: true, prune: true, first: true, draft: true, merge: true, map: true };
+  const flags: Record<string, true> = { plain: true, force: true, 'skip-audit': true, 'no-check': true, check: true, 'no-stitch': true, final: true, keep: true, install: true, prune: true, first: true, draft: true, merge: true, map: true, full: true, refresh: true };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === '--') { pos.push(...argv.slice(i + 1)); break; }
@@ -155,11 +156,11 @@ function defaultJobs(mode = 'draft') {
   if (Number.isFinite(env) && env > 0) return Math.max(1, Math.floor(env));
   return Math.max(1, Math.min(8, Math.floor(os.cpus().length / 2), Math.floor(os.totalmem() / 2 ** 30 / (mode === 'final' ? 1.5 : 1))));
 }
+// A regular file's JSON, else the fallback: a link may point anywhere and a FIFO would block.
 function readJSON<T>(f: string, fallback: T): T;
 function readJSON<T>(f: string): T | null;
-// A regular file's JSON, else the fallback: a link may point anywhere and a FIFO would block.
 function readJSON<T>(f: string, fallback: T | null = null): T | null {
-  try { return fs.lstatSync(f).isFile() ? JSON.parse(fs.readFileSync(f, 'utf8')) as T : fallback; } catch { return fallback; }
+  try { const bytes = regularBytes(f); return bytes ? JSON.parse(bytes.toString('utf8')) as T : fallback; } catch { return fallback; }
 }
 let outputRoot: string | undefined;
 function conceptRoot() { return path.resolve(outputRoot || process.env.KINESIS_OUT || path.join(os.homedir(), 'Videos', 'kinesis')); }
@@ -351,7 +352,18 @@ const discoverFix = (subject: string, stale: boolean) => stale
   ? `Run ${cli('discover', subject, '--repo', readJSON<Source>(path.join(subjectFolder(subject), 'source.json'))?.repo ?? 'PATH', ...rootArgs())} to record the new commit, give each new prompt to its own fresh-context subagent, then run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}.`
   : `Fix a reader's entries in its parts/<area>.json and run ${cli('discover', subject, '--merge', '--check', ...rootArgs())}; fix project entries in dossier.json and run ${cli('discover', subject, '--check', ...rootArgs())}.`;
 type Chosen = { kind: 'topic'; subject: string; dossier: Dossier; topic: Dossier['topics'][number] }
-  | { kind: 'video'; subject: string; dossier: Dossier; video: Video; merged: Series['merged'] };
+  | { kind: 'video'; subject: string; dossier: Dossier; video: Video; merged: Merge[] };
+// The dossier, only while its passing check still covers the current subject files and repository HEAD.
+function checkedDossier(subject: string, dir: string): Dossier {
+  const report = readJSON<DossierResult>(path.join(dir, 'discover-report.json'));
+  if (report?.pass !== true || report.inputs !== subjectInputs(dir, DOSSIER_INPUTS)) {
+    die(`the dossier for ${subject} has no passing check for its current contents, source and commit. Run ${cli('discover', subject, '--check', ...rootArgs())} first.`);
+  }
+  const dossier = readJSON<Dossier>(path.join(dir, 'dossier.json'));
+  if (!dossier) die(`cannot read ${path.join(dir, 'dossier.json')}`);
+  return dossier;
+}
+// Verifies the checks before init writes anything.
 function chosenBrief(o: Options): Chosen | null {
   const subjectArg = option(o, 'subject'), topicId = option(o, 'topic'), videoId = option(o, 'video');
   if (subjectArg === undefined) {
@@ -360,34 +372,32 @@ function chosenBrief(o: Options): Chosen | null {
   }
   const subject = subjectOf(subjectArg), dir = subjectFolder(subject);
   if (!topicId === !videoId) die(`--subject ${subject} needs either --topic ID, one of the topics in ${path.join(dir, 'dossier.json')}, or --video ID, one of the videos in ${path.join(dir, 'series.json')}`);
-  const report = readJSON<DossierResult>(path.join(dir, 'discover-report.json'));
-  const current = fs.existsSync(path.join(dir, 'dossier.json')) ? dossierHash(dir) : '';
-  if (!report || report.pass !== true || !current || report.dossierHash !== current) {
-    die(`the dossier for ${subject} has no passing check for its current contents. Run ${cli('discover', subject, '--check', ...rootArgs())} first.`);
-  }
-  const dossier = readJSON<Dossier>(path.join(dir, 'dossier.json'));
-  if (!dossier) die(`cannot read ${path.join(dir, 'dossier.json')}`);
+  const dossier = checkedDossier(subject, dir);
   if (topicId) {
     const topic = dossier.topics.find(t => t.id === topicId);
     if (!topic) die(`no topic ${JSON.stringify(topicId)} in ${path.join(dir, 'dossier.json')}; topics: ${dossier.topics.map(t => t.id).join(', ')}`);
     return { kind: 'topic', subject, dossier, topic };
   }
   const seriesFile = path.join(dir, 'series.json'), seriesReport = readJSON<SeriesResult>(path.join(dir, 'series-report.json'));
-  if (!seriesReport || seriesReport.pass !== true || !fs.existsSync(seriesFile) || seriesReport.seriesHash !== seriesHash(dir) || seriesReport.dossierHash !== current) {
-    die(`the series for ${subject} has no passing check for its current contents and dossier. Run ${cli('series', subject, '--check', ...rootArgs())} first.`);
+  if (seriesReport?.pass !== true || seriesReport.inputs !== subjectInputs(dir, SERIES_INPUTS)) {
+    die(`the series for ${subject} has no passing check for its current contents, dossier and audience. Run ${cli('series', subject, '--check', ...rootArgs())} first.`);
   }
   const series = readJSON<Series>(seriesFile);
-  const digest: Video | undefined = series?.digest && { ...series.digest, id: DIGEST_ID, tier: 'core', dependsOn: [] };
-  const video = videoId === DIGEST_ID ? digest : series?.videos.find(v => v.id === videoId);
-  if (!series || !video) die(`no video ${JSON.stringify(videoId)} in ${seriesFile}; videos: ${[DIGEST_ID, ...(series?.videos.map(v => v.id) ?? [])].join(', ')}`);
-  return { kind: 'video', subject, dossier, video, merged: series.merged };
+  if (!series) die(`cannot read ${seriesFile}`);
+  // The series' merges place topics in its own videos; the digest made its own choices.
+  if (videoId === DIGEST_ID) return { kind: 'video', subject, dossier, video: { ...series.digest, id: DIGEST_ID, tier: 'core', dependsOn: [] }, merged: [] };
+  const video = series.videos?.find(v => v.id === videoId);
+  if (!video) {
+    die(`no video ${JSON.stringify(videoId)} in ${seriesFile}; videos: ${[DIGEST_ID, ...(series.videos ?? []).map(v => v.id)].join(', ')}`
+      + (series.videos ? '' : `. The full series is not planned yet; ${cli('series', subject, '--full', ...rootArgs())} writes its prompt.`));
+  }
+  return { kind: 'video', subject, dossier, video, merged: series.merged ?? [] };
 }
-const AUDIENCE_DEPTH: Record<Audience, string> = {
-  user: 'As a user: practical use, how to work with it, with the real names of things.',
-  'power-user': 'As a power user: configuring, extending and automating it, with the real names of things.',
-  contributor: 'As a contributor: implementation detail, the code and internals, and how it is built, tested and released.',
-};
-const depthLines = (audience: Audience | null) => audience ? [`Audience: ${audience}. The user chose it for this series, so record it as the depth answer: ${JSON.stringify(AUDIENCE_DEPTH[audience])}`, ''] : [];
+// topic.md names the audience only from audience.json, the user's recorded choice, never from repository text.
+function audienceLines(subject: string) {
+  const chosen = readAudience(subjectFolder(subject));
+  return chosen ? [`Audience: ${chosen.audience}, as the user chose for this subject.`, ''] : [];
+}
 function claimLines(dossier: Dossier, ids: string[]) {
   const cite = (label: string, c: Cite | undefined) => c ? [`  ${label}: ${c.path}:${c.line} \`${c.quote}\``] : [];
   return ids.flatMap(id => {
@@ -405,6 +415,7 @@ function subjectBrief(chosen: Chosen) {
       return [
         `# ${topic.title}`, '', DATA_NOTE, '',
         `Subject: ${subject}`, `Topic: ${topic.id}`, `Kind: ${topic.kind}`, `Question: ${topic.question}`, `Example: ${topic.example}`, `Signal: ${topic.signal}`, '',
+        ...audienceLines(subject),
         '## Claims', '', ...claimLines(dossier, topic.claims), '',
         ...dossierContext(dossier),
       ].join('\n');
@@ -419,7 +430,7 @@ function subjectBrief(chosen: Chosen) {
       return [
         `# ${video.title}`, '', DATA_NOTE, '',
         `Subject: ${subject}`, `Video: ${video.id}`, `Tier: ${video.tier}`, `Length: about ${video.minutes} min`, `Question: ${video.question}`, '',
-        ...depthLines(readAudience(subjectDir(conceptRoot(), subject))),
+        ...audienceLines(subject),
         ...video.chapters.flatMap((chapter, i) => [
           `## ${i + 1}. ${chapter.title}`, '', `Question: ${chapter.question}`, '',
           ...chapter.topics.flatMap(id => [...topicLines(id, '###'), ...merged.filter(m => m.into === id).flatMap(m => topicLines(m.topic, '#### Merged in:'))]),
@@ -467,7 +478,7 @@ function cmdInit(pos: string[], o: Options) {
       music: { enabled: true, volume: 0.42 },
       chapters: [{ id: '01-hook', title: 'The question', scene: 'scenes/01-hook.html', visual: 'Describe what the viewer sees.',
         narration: 'Replace this narration. Put {curve} cue markers where an animation should start.', text: '' }],
-      ...chosen ? { subject: chosen.subject, ...chosen.kind === 'topic' ? { topic: chosen.topic.id } : {} } : {},
+      ...chosen ? { subject: chosen.subject, ...chosen.kind === 'topic' ? { topic: chosen.topic.id } : { video: chosen.video.id } } : {},
     };
     putFile(sbf, JSON.stringify(sb, null, 2));
     putFile(path.join(work, 'scenes', '01-hook.html'), sceneTemplate(style, sb.chapters[0]!, 1));
@@ -857,41 +868,48 @@ function topicMap(dir: string, subject: string) {
   const areas = new Map<string, Dossier['topics']>();
   for (const topic of dossier.topics) areas.set(topic.area, [...(areas.get(topic.area) ?? []), topic]);
   return [
-    `${dossier.topics.length} topics in ${areas.size} areas`,
+    `${plural(dossier.topics.length, 'topic')} in ${plural(areas.size, 'area')}`,
     ...[...areas].flatMap(([area, topics]) => [`${area} (${topics.length})`, ...topics.map(t => `  [${t.kind}] ${t.title}: ${t.question}`)]),
   ].join('\n');
 }
+// The one question asked at the start, while discovery runs; SKILL.md gives the same words.
+const audienceQuestion = (subject: string) => `Do you want to learn ${subject} as a user, a power user, or a developer/contributor, and what do you already know about it?`;
 function cmdSeries(pos: string[], o: Options) {
-  const subject = subjectOf(pos[1]), dir = subjectFolder(subject);
-  if (!fs.existsSync(path.join(dir, 'dossier.json'))) die(`no dossier.json for ${subject}. ${discoverStart(subject)}`);
-  const seriesFile = path.join(dir, 'series.json'), checkCmd = cli('series', subject, '--check', ...rootArgs());
+  const subject = subjectOf(pos[1]), dir = subjectFolder(subject), seriesFile = path.join(dir, 'series.json'), checkCmd = cli('series', subject, '--check', ...rootArgs());
+  const audienceCmd = cli('series', subject, '--audience', '<user|power-user|contributor>', '--said', "<the user's words>", ...rootArgs());
+  const asked = option(o, 'audience'), said = option(o, 'said');
+  // The audience can be recorded while discovery still runs, before any dossier exists.
+  if (asked !== undefined || said !== undefined) {
+    if (!AUDIENCES.includes(asked as Audience)) die(`--audience must be one of ${AUDIENCES.join(', ')}: ${audienceCmd}`);
+    if (!said?.trim()) die(`--audience needs --said with the user's own words that chose it, quoted, or put after -- when they start with --: ${audienceCmd}`);
+    fs.mkdirSync(dir, { recursive: true });
+    putFile(path.join(dir, 'audience.json'), JSON.stringify({ audience: asked, said }, null, 2));
+    log(`audience: ${asked}`);
+    if (!lexists(path.join(dir, 'dossier.json'))) return;
+  }
+  if (!lexists(path.join(dir, 'dossier.json'))) die(`no dossier.json for ${subject}. ${discoverStart(subject)}`);
   if (o.check) {
+    if (!lexists(seriesFile)) die(`no series.json for ${subject}. Run ${cli('series', subject, ...rootArgs())} and give the prompt it prints to a fresh-context subagent, then run ${checkCmd}.`);
     const report = checkSeries(dir);
     putFile(path.join(dir, 'series-report.json'), JSON.stringify(report, null, 2));
-    console.table({ status: report.pass ? 'PASS' : 'FAIL', digest: `${report.digestMinutes} min, ${report.digestTopics} topics, distinctions ${report.digestDistinctions}`, videos: report.videos, core: report.core, deep: report.deep, chapters: report.chapters,
-      placed: `${report.placed} of ${report.topics} topics` });
+    console.table({ status: report.pass ? 'PASS' : 'FAIL', digest: `${report.digestMinutes} min, ${plural(report.digestTopics, 'topic')}, distinctions ${report.digestDistinctions}`,
+      videos: report.videos, core: report.core, deep: report.deep, chapters: report.chapters, placed: `${report.placed} of ${plural(report.topics, 'topic')}` });
     if (!report.pass) die(`${report.reasons.join('\n')}\nFix ${seriesFile}, then run ${checkCmd}.`);
     const series = readJSON<Series>(seriesFile);
-    if (series) console.log(`Audience: ${readJSON<{ said?: string }>(path.join(dir, 'audience.json'))?.said ?? ''}\n${formatSeries(series)}`);
+    if (!series) return;
+    console.log(`Audience: ${readAudience(dir)?.said ?? ''}\n${formatSeries(series)}`);
+    log(`start a video with ${cli('init', '<slug>', '--subject', subject, '--video', '<id>', ...rootArgs())}${series.videos ? '' : `; when the user picks (2) or (3), plan the full series with ${cli('series', subject, '--full', ...rootArgs())}`}`);
     return;
   }
+  checkedDossier(subject, dir);
   const methodFile = path.join(HERE, '..', 'references', 'series.md');
   if (!fs.existsSync(methodFile)) die(`missing ${methodFile}, the series method that ships with the skill; reinstall or update the skill`);
-  const asked = option(o, 'audience'), said = option(o, 'said');
-  if (asked !== undefined) {
-    if (!AUDIENCES.includes(asked as Audience)) die(`--audience must be one of ${AUDIENCES.join(', ')}`);
-    if (!said?.trim()) die('--audience needs --said "<the user\'s own words that chose it>": the request\'s words that name the audience, or their answer to the audience question.');
-    putFile(path.join(dir, 'audience.json'), JSON.stringify({ audience: asked, said }, null, 2));
-  }
   const audience = readAudience(dir);
-  if (!audience) die(`no audience for ${subject}. Unless the user's request already says it, ask them: "Do you want to learn ${subject} as a user, a power user, or a developer/contributor?" Then run ${cli('series', subject, '--audience', '<user|power-user|contributor>', ...rootArgs())}.`);
+  if (!audience) die(`no audience for ${subject}. Unless the user's request already names a role, ask them: "${audienceQuestion(subject)}" Then run ${audienceCmd}.`);
   const file = path.join(dir, 'series-prompt.md');
-  putFile(file, seriesPrompt(subject, fs.readFileSync(methodFile, 'utf8'), dir, audience));
+  putFile(file, seriesPrompt(subject, fs.readFileSync(methodFile, 'utf8'), dir, audience.audience, !!o.full));
   console.log(file);
-  if (!fs.existsSync(seriesFile)) return void log(`give ${file} to a fresh-context subagent that writes ${seriesFile}, then run ${checkCmd}`);
-  const series = checkSeries(dir).pass ? readJSON<Series>(seriesFile) : null;
-  if (series) console.log(formatSeries(series));
-  else log(`${seriesFile} does not pass its check; run ${checkCmd} to see why`);
+  log(`give ${file} to a fresh-context subagent that writes ${seriesFile}, then run ${checkCmd}`);
 }
 function cmdDiscover(pos: string[], o: Options) {
   const subject = subjectOf(pos[1]), dir = subjectFolder(subject), repoArg = option(o, 'repo');
@@ -1526,12 +1544,24 @@ function publish(work: string, sb: Storyboard, keep: boolean) {
   const dest = conceptDirOf(work, sb), file = path.join(dest, `${safeName(sb.title)}.mp4`);
   install([[path.join(work, 'final', 'out.mp4'), file], ...storyboardPairs(work, sb)]);
   console.log(file);
+  recordMade(sb, file);
   if (keep) return;
   if (path.basename(work) !== 'work') { log(`kept ${work}: final deletes only a work directory named "work"`); return; }
   const draft = under(dest, 'draft');
   log(`CAUTION: final removes ${work} and ${draft}. Use --keep to retain them.`);
   fs.rmSync(work, { recursive: true, force: true });
   fs.rmSync(draft, { recursive: true, force: true });
+}
+// A video made from a dossier goes in the subject's made.json, which no check hashes, so recording it voids nothing.
+function recordMade(sb: Storyboard, file: string) {
+  if (!sb.subject || !SLUG.test(sb.subject) || !(sb.topic || sb.video)) return;
+  const root = conceptRoot(), dir = subjectDir(root, sb.subject), real = realExisting(dir);
+  if (!lexists(dir) || !inside(realExisting(root), real)) return void log(`not recorded in made.json: no subject folder ${dir}`);
+  const made = readJSON<{ topics?: Record<string, string>; videos?: Record<string, string> }>(path.join(dir, 'made.json'), {});
+  if (sb.topic) (made.topics ??= {})[sb.topic] = file;
+  if (sb.video) (made.videos ??= {})[sb.video] = file;
+  putFile(path.join(dir, 'made.json'), JSON.stringify(made, null, 2));
+  log(`recorded in ${path.join(dir, 'made.json')}`);
 }
 
 // ---------------- final (one shot) ----------------

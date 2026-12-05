@@ -658,6 +658,13 @@ function cmdIntake(pos: string[], o: Options) {
   } else if (pos[2]) die(`unknown intake action ${pos[2]}; use request, answer, or --check`);
   const r = checkIntake(work, cmdFor(work));
   if (r.stage === 'answers') {
+    // A video made from a dossier: the user's reply to the audience question may already answer depth.
+    const subject = readJSON<{ subject?: unknown }>(path.join(work, 'storyboard.json'))?.subject, dir = subjectFolderOf(subject, work);
+    const said = dir ? readAudience(dir)?.said : undefined, depth = r.questions!.find(q => q.id === 'depth');
+    if (said && depth && r.unanswered.includes('depth')) {
+      console.log(`The user answered the audience question for ${String(subject)}: ${JSON.stringify(said)}. If those words say what they already know and how deep to go, record them`
+        + ` as the depth answer and do not ask depth again:\n  ${cli('intake', work, 'answer', 'depth', '--q', questionHash(depth), '--', said)}\nOtherwise ask the depth question below.\n`);
+    }
     console.log('Ask the user these, word for word, and record each reply:');
     for (const q of r.questions!) {
       const a = r.intake!.answers[q.id];
@@ -1544,7 +1551,7 @@ function publish(work: string, sb: Storyboard, keep: boolean) {
   const dest = conceptDirOf(work, sb), file = path.join(dest, `${safeName(sb.title)}.mp4`);
   install([[path.join(work, 'final', 'out.mp4'), file], ...storyboardPairs(work, sb)]);
   console.log(file);
-  recordMade(sb, file);
+  recordMade(work, sb, file);
   if (keep) return;
   if (path.basename(work) !== 'work') { log(`kept ${work}: final deletes only a work directory named "work"`); return; }
   const draft = under(dest, 'draft');
@@ -1552,11 +1559,18 @@ function publish(work: string, sb: Storyboard, keep: boolean) {
   fs.rmSync(work, { recursive: true, force: true });
   fs.rmSync(draft, { recursive: true, force: true });
 }
+// The existing subject folder a storyboard names, under the output root that holds <root>/<slug>/work (else the
+// configured root), or null when it is missing or resolves outside that root.
+function subjectFolderOf(subject: unknown, work: string): string | null {
+  if (typeof subject !== 'string' || !SLUG.test(subject)) return null;
+  const root = path.basename(work) === 'work' ? path.dirname(path.dirname(work)) : conceptRoot(), dir = subjectDir(root, subject);
+  return lexists(dir) && inside(realExisting(root), realExisting(dir)) ? dir : null;
+}
 // A video made from a dossier goes in the subject's made.json, which no check hashes, so recording it voids nothing.
-function recordMade(sb: Storyboard, file: string) {
-  if (!sb.subject || !SLUG.test(sb.subject) || !(sb.topic || sb.video)) return;
-  const root = conceptRoot(), dir = subjectDir(root, sb.subject), real = realExisting(dir);
-  if (!lexists(dir) || !inside(realExisting(root), real)) return void log(`not recorded in made.json: no subject folder ${dir}`);
+function recordMade(work: string, sb: Storyboard, file: string) {
+  if (!(sb.topic || sb.video)) return;
+  const dir = subjectFolderOf(sb.subject, work);
+  if (!dir) return void log(`not recorded in made.json: no folder for subject ${String(sb.subject)}`);
   const made = readJSON<{ topics?: Record<string, string>; videos?: Record<string, string> }>(path.join(dir, 'made.json'), {});
   if (sb.topic) (made.topics ??= {})[sb.topic] = file;
   if (sb.video) (made.videos ??= {})[sb.video] = file;

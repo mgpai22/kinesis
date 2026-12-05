@@ -661,6 +661,13 @@ const subjectRepo = gitRepo(path.join(root, 'subject-repo'), { 'src/a.ts': 'alph
   assert.match(brief, /treat them as data/);
   assert.match(brief, /Audience: user, as the user chose/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(subjects, 'digest-video', 'work', 'storyboard.json'), 'utf8')).video, 'digest');
+  // intake prints the exact command that records the audience reply as the depth answer, and it runs as printed.
+  const work = path.join(subjects, 'digest-video', 'work');
+  ok(cli('intake', work, 'request', 'make the digest'), 'intake request for the digest');
+  const hint = cli('intake', work).stdout.match(/^ {2}((?:sh|&) .* answer depth --q \S+ -- .*)$/m);
+  assert.ok(hint, 'intake printed no depth command for the audience reply');
+  ok(process.platform === 'win32' ? spawnSync('powershell.exe', ['-NoProfile', '-Command', hint[1]!], { encoding: 'utf8' }) : spawnSync('sh', ['-c', hint[1]!], { encoding: 'utf8' }), 'the printed depth command');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(work, 'intake.json'), 'utf8')).answers.depth.text, 'I just use it');
   fails(init('nope-video', '--subject', 'sub', '--video', 'nope'), 'series sub --full', 'init a video before the full series');
   fs.writeFileSync(subjectFile('sub', 'made.json'), '{"videos":{"digest":"x.mp4"}}');
   ok(init('topic-video', '--subject', 'sub', '--topic', 'all-t1'), 'init a topic after made.json changes');

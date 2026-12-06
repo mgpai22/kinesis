@@ -30,6 +30,14 @@ export function spokenWords(text: string): string[] {
 
 export const isSilent = (text: string): boolean => spokenTokens(text).length === 0;
 
+// Whether the spoken words `said` hold `phrase` as whole words. Its last word may add a plural or possessive ending
+// (cats, boxes, cat's), so `cat` matches `cats` but never `catapult`.
+export function hasPhrase(said: string[], phrase: string[]): boolean {
+  const last = phrase.length - 1;
+  return phrase.length > 0 && said.some((_, i) => phrase.every((t, k) =>
+    k < last ? said[i + k] === t : ['', 's', 'es', "'s", "s'"].some(end => said[i + k] === t + end)));
+}
+
 if (import.meta.main) {
   const got = spokenWords("[warm] Imagine {hook} adding two lists — {pause} it's “fast”. {end}");
   const want = ['imagine', 'adding', 'two', 'lists', "it's", 'fast'];

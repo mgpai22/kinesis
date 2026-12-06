@@ -185,10 +185,12 @@ Or type `/kinesis how KV caching works` where your agent supports slash commands
 ## How it works
 
 ```text
-init → intake (questions + depth) → plan (optional) → storyboard.json → terms (term audit gate) → scaffold → scenes → tts → render + audit → final
+understand (for a repo: discover + audience question → area readers → merge + check → digest plan → pick a video) → init → intake (questions + depth) → plan (optional) → storyboard.json → terms (term audit gate) → scaffold → scenes → tts → render + audit → final
 ```
 
-- **Intake:** every new video starts with a fixed question: you describe the depth in your own words, for example "the API at the request level, I write code". For a request that names a product, API or workflow, a light model drafts up to four more questions. A light model turns your answers into `depth.json`, which sets what the viewer already knows, what may appear on screen, and how strict the term audit is. Projects made before intake keep the strict newcomer budget.
+- **Discover (code repositories):** `discover <subject> --repo <folder|git URL|owner/repo>` reads the repository at a commit; it clones a URL once into its own cache, outside your workspace. It lists every folder and docs page, splits them into areas, and writes one prompt per area for a fresh subagent that maps the area from its code, not its README, checks the docs against the code, compares it with named rivals, and proposes start, how-to, inside and why topics. While that runs, the agent asks you one question: do you want to learn it as a user, a power user or a contributor, and what do you already know? `discover --merge --check` joins the areas into one dossier and confirms that every cited `path:line` holds its quoted text at that commit and that every folder is accounted for.
+- **Digest:** `series <subject>` plans one 5 to 12 minute video of what matters for your audience, from the dossier's topics. You can pick it, the full series of videos, or videos from that series. The dossier lives in `<root>/_subjects/<subject>/` and serves many videos (`init --subject S --video digest`).
+- **Intake:** every new video starts with a fixed question: you describe the depth in your own words, for example "the API at the request level, I write code". For a video made from a dossier, your answer to the audience question can stand in for it. For a request that names a product, API or workflow, a light model drafts up to four more questions. A light model turns your answers into `depth.json`, which sets what the viewer already knows, what may appear on screen, and how strict the term audit is. Projects made before intake keep the strict newcomer budget.
 - **Plan:** `plan <slug> add|set|must|avoid|move|rm` edits a chapter outline in `plan.json`. Changing an entry marks only that chapter for rewriting, a new depth profile marks every chapter, and `tts` and `final` wait until they are rewritten.
 - **Term audit:** a fresh subagent lists every new term for the viewer you described. `tts` refuses to run below the profile's words-per-term budget (40 to 150) or above its proper-noun limit (3 to 15).
 - **Voice:** Fish `s2.1-pro`, voice `1892a009ee39412b9eb6f6c9fc3b735a`. `{cue}` marks the word an animation starts on. Each take is transcribed and voiced again once if it differs from the script. Each take is written once to its own folder under `audio/`, and a small pointer file names the take in use, so a render never mixes two takes.
@@ -256,7 +258,7 @@ The CLI installs a fresh package set in its cache by itself when `package.json` 
 skills/kinesis/            the skill; the only folder installers copy
   SKILL.md, references/
   scripts/kinesis          launcher (kinesis.cmd on Windows); scripts/kinesis.ts is the CLI
-dev/                       probes and checks, not shipped
+dev/                       probes and checks, not shipped (see dev/README.md)
 docs/                      README images and demo, not shipped
 .claude-plugin/            plugin and marketplace manifests
 .antigravity-plugin/       Antigravity plugin manifest

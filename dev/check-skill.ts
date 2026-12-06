@@ -41,13 +41,29 @@ if (new Set(Object.values(versions)).size !== 1 || Object.values(versions).some(
 
 // Installers copy skills/ as files; a symlink breaks on Windows and in copies that do not follow links.
 // node_modules is gitignored, installed per machine, and holds its own links, so it is skipped.
+// The skill explains any subject, so it never names one it was tried on. dev/subjects.txt lists those names, one a line.
+// It is gitignored because the names can be private, so a failure gives only the file and line, never the name; without
+// the list this check is skipped. A name matches where no letter, digit or underscore touches it, so C++ and
+// @scope/pkg match as written.
+const subjectsFile = path.join(repo, 'dev', 'subjects.txt');
+const subjects = (fs.existsSync(subjectsFile) ? fs.readFileSync(subjectsFile, 'utf8') : '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+const namePattern = (names: string[]) => new RegExp(`(?<![\\p{L}\\p{N}_])(?:${names.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\p{L}\\p{N}_])`, 'iu');
+{
+  const p = namePattern(['C++', '@scope/test', 'fd']);
+  if (![' in C++.', '(@scope/test)', 'use FD now'].every(t => p.test(t)) || ['fdisk', 'C++x', 'x@scope/testing'].some(t => p.test(t))) fail('dev/check-skill.ts: the subject name pattern is broken');
+}
+const subjectName = subjects.length ? namePattern(subjects) : null;
 const walk = (dir: string) => {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name), rel = path.relative(repo, p);
     if (e.name === 'node_modules') continue;
     if (e.isSymbolicLink()) fail(`${rel}: symlink`);
     else if (e.isDirectory()) walk(p);
-    else if (fs.readFileSync(p).includes('~/dev/kinesis')) fail(`${rel}: contains ~/dev/kinesis`);
+    else {
+      const text = fs.readFileSync(p, 'utf8');
+      if (text.includes('~/dev/kinesis')) fail(`${rel}: contains ~/dev/kinesis`);
+      if (subjectName) text.split('\n').forEach((l, i) => { if (subjectName.test(l)) fail(`${rel}:${i + 1}: names a test subject listed in dev/subjects.txt; keep the skill generic`); });
+    }
   }
 };
 walk(skills);
@@ -79,4 +95,4 @@ if (errors.length) {
   console.error(errors.map(e => `FAIL ${e}`).join('\n'));
   process.exit(1);
 }
-console.log(`ok skills/: frontmatter, version ${Object.values(versions)[0]}, no symlinks, no ~/dev/kinesis`);
+console.log(`ok skills/: frontmatter, version ${Object.values(versions)[0]}, no symlinks, no ~/dev/kinesis, ${subjects.length ? `no test subject named (${subjects.length} listed)` : 'no dev/subjects.txt, subject check skipped'}`);

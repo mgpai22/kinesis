@@ -1,6 +1,6 @@
 {
   "name": "kinesis",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Make narrated explainer videos: storyboard, Fish Audio narration with word-level cues, HTML scenes rendered by Playwright, and ffmpeg stitching with captions and music.",
   "author": { "name": "mgpai22" },
   "license": "MIT",

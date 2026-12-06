@@ -19,6 +19,22 @@ export interface Chapter {
   text: string;                 // filled by loadSB: narration joined with ' '
   mood?: Mood;                  // music mood of this chapter; default storyboard music.mood
   plan?: string;                // hash of the plan.json entry this chapter was last written from (set by plan done)
+  quiz?: QuizCard[];            // opt-in: questions for `kinesis lesson`; absent changes nothing
+}
+
+// One question about a chapter's idea. `pause` and `replay` name {cue}s of that chapter's narration.
+// A replay runs from its cue to the next cue (or the chapter end); without one it is the whole chapter.
+export type QuizKind = 'predict' | 'explain' | 'apply' | 'spot';
+export interface QuizOption { text: string; correct?: true; why?: string; replay?: string }   // wrong options are misconceptions and need `why`
+export interface QuizCard {
+  kind: QuizKind;
+  id?: string;                  // stable within the chapter; default <kind>-<n>, n counting cards of that kind
+  prompt: string;
+  pause?: string;               // predict: the reveal's cue; the still is the frame just before it
+  answer?: string;              // predict: what happens (required); explain, apply: optional model answer
+  points?: string[];            // self-grade checklist; required for explain and apply
+  replay?: string;              // default for predict: `pause`
+  options?: QuizOption[];       // spot: exactly one `correct`
 }
 
 export interface Storyboard {
@@ -33,6 +49,7 @@ export interface Storyboard {
   chrome: { chapterTitle?: boolean; progress?: boolean };
   captions: { burn?: boolean };
   music: { enabled: boolean; volume: number; seed?: number; mood?: Mood; file?: string };   // file: own track, relative to work dir or absolute; overrides seed and moods
+  unslop?: { allow?: string[] };   // words that are real terms of the subject, exempt from the references/unslop.md check
   chapters: Chapter[];
 }
 

@@ -1,15 +1,19 @@
 // Offline CLI checks on throwaway work dirs: symlinked fixed outputs and runtime dirs, caption display from the
 // current script, moved cues with and without failed-voice pointers, silent drafts, reserved chapter ids, music lint and own track,
-// final's voice check, and discover, series and init on local git repositories (a file:// URL stands in for a remote).
+// quiz checks and the lesson page, the viewer text check, final's voice check, and discover, series and init on local
+// git repositories (a file:// URL stands in for a remote).
 // Needs ffmpeg, git and Playwright Chromium.
 // Usage: bun dev/cli-probe.ts
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type * as Playwright from 'playwright';
+import { launchChromium } from '../skills/kinesis/scripts/src/browser.ts';
 import { fishTextHash, takeHash } from '../skills/kinesis/scripts/src/tts.ts';
 import { canonical } from '../skills/kinesis/scripts/src/fsx.ts';
 import { SERIES_REQUEST } from '../skills/kinesis/scripts/src/series.ts';
@@ -32,7 +36,7 @@ const fails = (r: SpawnSyncReturns<string>, msg: string, what: string) => {
   assert.match(r.stderr, new RegExp(msg), what);
 };
 
-function project(name: string, chapters: { id: string; narration: string; mood?: string }[], extra: Partial<Storyboard> = {}) {
+function project(name: string, chapters: { id: string; narration: string; mood?: string; quiz?: unknown }[], extra: Partial<Storyboard> = {}) {
   const work = path.join(root, name, 'work');
   ok(cli('init', work), 'init');
   const f = path.join(work, 'storyboard.json'), sb = JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard;
@@ -286,6 +290,116 @@ for (const enabled of [false, true]) {
   ok(cli('storyboard', work, '--jobs', '1'), 'storyboard');
   ok(cli('audit', work, '--jobs', '1'), 'audit');
   if (planted) replaced(victim, ...links);
+}
+// Quiz: a bad card stops every command; lesson needs a quiz and a render, then writes one page beside the video.
+{
+  const quiz = [
+    { kind: 'predict', pause: 'sub', prompt: 'What appears next?', answer: 'The subtitle fades in.', points: ['It fades'] },
+    // A stray options object on a card that is not spot is ignored, never mapped.
+    { kind: 'apply', prompt: 'A longer title?', points: ['Same fade'], options: {} },
+    { kind: 'spot', prompt: 'Why a fade?', options: [{ text: 'To guide the eye', correct: true }, { text: 'It is </script> faster', why: 'Speed is unrelated.', replay: 'sub' }] },
+  ];
+  const off = { title: 'Probe', music: { enabled: false, volume: 0.42 } };
+  const bad = (name: string, card: object) => cli('brief', project(name, [{ id: 'c1', narration: 'One {sub} two three.', quiz: [card] }], off).work);
+  fails(bad('quiz-cue', { ...quiz[0], pause: 'nope' }), 'c1: quiz\\[0\\] pause "nope" is not a \\{cue\\}', 'unknown cue');
+  fails(bad('quiz-kind', { kind: 'recall', prompt: 'x' }), 'kind must be one of', 'unknown kind');
+  fails(bad('quiz-points', { kind: 'explain', prompt: 'Why?' }), 'explain needs them', 'explain without points');
+  fails(bad('quiz-spot', { kind: 'spot', prompt: 'x', options: [{ text: 'a', correct: true }, { text: 'b' }] }), 'needs a "why"', 'wrong option without why');
+  fails(cli('lesson', project('quiz-none', [{ id: 'c1', narration: 'One two.' }], off).work), 'no chapter has a "quiz"', 'lesson without quiz');
+  const { work, sb } = project('lesson', [{ id: 'c1', narration: 'One {sub} two three.', quiz }, { id: 'c2', narration: 'Four five.' }], off);
+  for (const c of sb.chapters) take(work, sb, c.id, c.narration as string, []);
+  fails(cli('lesson', work), 'no render', 'lesson before render');
+  ok(cli('render', work, '--res', '320x180', '--fps', '10'), 'render for lesson');
+  const page = path.join(work, '..', 'Probe - quiz.html'), victim = path.join(root, 'victim-quiz.txt');
+  const planted = plant(victim, page);
+  const run = cli('lesson', work);
+  ok(run, 'lesson');
+  if (planted) replaced(victim, page);
+  assert.equal(run.stdout.trim().split('\n').at(-1), path.resolve(page));
+  const html = fs.readFileSync(page, 'utf8'), data = JSON.parse(html.match(/<script type="application\/json" id="data">(.*?)<\/script>/s)![1]!);
+  const [c1, c2] = data.chapters;
+  assert.deepEqual(c1.cards.map((q: { id: string }) => q.id), ['predict-1', 'apply-1', 'spot-1']);
+  assert.match(c1.cards[0].still, /^data:image\/jpeg;base64,/);
+  assert.deepEqual(c1.cards[0].replay, { cue: 'sub', a: 0.7, b: 2.8 }, 'a replay runs from its cue to the chapter end');
+  assert.deepEqual([c1.cards[1].replay, c1.cards[1].options], [{ a: 0, b: 2.8 }, undefined], 'no replay is the whole chapter; stray options are dropped');
+  assert.deepEqual(c1.cards[2].options[1].replay, { cue: 'sub', a: 0.7, b: 2.8 });
+  assert.deepEqual([c2.a, c2.cards], [2.8, []]);
+  assert.ok(!/https?:\/\//.test(html.replace(/data:image[^"]*/g, '')), 'the page loads nothing from the network');
+  // A grade belongs to one reveal: revealing the card again exports the new answer as not graded yet, with earlier grades as history,
+  // and a miss in that history keeps the card in "Needs attention" until the retry is graded.
+  const { chromium } = createRequire(path.join(scripts, 'package.json'))('playwright') as typeof Playwright;
+  const browser = await launchChromium(chromium);
+  try {
+    const open = async (saved?: object) => {
+      const tab = await browser.newPage();
+      if (saved) await tab.addInitScript(([key, value]) => localStorage.setItem(key, value), [`kinesis:quiz:${data.slug}`, JSON.stringify(saved)]);
+      await tab.goto(pathToFileURL(page).href);
+      return tab;
+    };
+    const exported = async (tab: Playwright.Page, id: string) => {
+      await tab.click('#copy');
+      const text = await tab.inputValue('#fbtext');
+      return { weak: text.match(/^Needs attention: (.*)$/m)![1], card: text.split('### card ').find(s => s.startsWith(id))! };
+    };
+    const tab = await open();
+    const reveal = async (answer: string) => { await tab.fill('textarea[aria-label="Your answer"]', answer); await tab.click('button.primary'); };
+    await reveal('First guess'); await tab.click('.grade[data-g=again]');
+    await tab.click('#rows button'); await reveal('Apply answer'); await tab.click('.grade[data-g=good]');
+    await tab.click('#rows button'); await tab.click('.opt >> nth=0');
+    await tab.click('#rows button'); await reveal('Second guess');
+    const retry = await exported(tab, 'predict-1');
+    assert.match(retry.card, /- not graded yet \(history: missed\)\n- learner answer: Second guess\n/, retry.card);
+    assert.doesNotMatch(retry.card, /self-grade/, retry.card);
+    assert.equal(retry.weak, 'c1/predict-1', 'a pending retry after a miss needs attention');
+    await tab.click('.grade[data-g=good]');
+    const graded = await exported(tab, 'predict-1');
+    assert.match(graded.card, /- self-grade: got it \(history: missed, got it\)\n- learner answer: Second guess\n/, graded.card);
+    assert.equal(graded.weak, 'none');
+    // The earlier page saved a reveal as missed points with no grade and no `pending` flag.
+    const old = await exported(await open({ ideas: {}, cards: { 'c1/apply-1': { grades: [], answer: 'Old answer', missed: ['Same fade'] } } }), 'apply-1');
+    assert.match(old.card, /- not graded yet\n- learner answer: Old answer\n- missed point: Same fade\n/, old.card);
+  } finally { await browser.close(); }
+  const f = path.join(work, 'storyboard.json'), moved = JSON.parse(fs.readFileSync(f, 'utf8')) as Storyboard;
+  moved.chapters[1]!.hold = 2;
+  fs.writeFileSync(f, JSON.stringify(moved));
+  fails(cli('lesson', work), 'changed since the draft render', 'lesson after a timing change');
+}
+
+// Viewer text (references/unslop.md): errors stop tts and lesson before any Fish call, warnings print, and
+// unslop.allow lets a real term of the subject through. HOME is empty and FISH_API_KEY unset, so a regression cannot reach Fish.
+{
+  const home = path.join(root, 'unslop-home');
+  fs.mkdirSync(home);
+  const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CACHE_HOME: process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache') };
+  delete env.FISH_API_KEY;
+  const tts = (work: string) => run(['tts', work, '--skip-audit', '--no-check'], { env });
+  const slop = tts(project('unslop-tts', [{ id: 'c1', narration: 'We delve in \u2014 now.' }]).work);
+  fails(slop, 'c1 narration: rule 7 "delve"', 'tts with "delve"');
+  assert.match(slop.stderr, /c1 narration: rule 13 "\u2014": use a period or a comma/);
+  assert.match(slop.stderr, /references.unslop\.md/);
+  const narration = 'The landscape has a vector.', { work, sb } = project('unslop-allow', [{ id: 'c1', narration }], { unslop: { allow: ['landscape'] } });
+  take(work, sb, 'c1', narration, []);
+  const allowed = tts(work);
+  ok(allowed, 'tts with an allowed word and a rule 26 word');
+  assert.match(allowed.stdout, /warning: c1 narration: rule 26 "vector"/);
+  const f = path.join(work, 'storyboard.json');
+  fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), unslop: undefined }));
+  fails(tts(work), 'c1 narration: rule 7 "landscape"', 'tts without the allow list');
+  fails(cli('brief', project('unslop-bad', [{ id: 'c1', narration: 'One two.' }], { unslop: { allow: ['\u2014'] } }).work), 'unslop.allow must be a list of words', 'bad allow');
+  const quiz = [{ kind: 'apply', prompt: 'Why delve into this?', points: ['It reads once'] }];
+  fails(cli('lesson', project('unslop-quiz', [{ id: 'c1', narration: 'One two.', quiz }]).work), 'c1 quiz.0. prompt: rule 7 "delve"', 'lesson with "delve"');
+  // Fields the page does not show for a card's kind are not checked: tts passes a spot card's unused answer and an
+  // explain card's stray options object instead of refusing or crashing.
+  const unshown = [{ kind: 'spot', prompt: 'Which?', answer: 'Great question, we delve.', options: [{ text: 'A', correct: true }, { text: 'B', why: 'No.' }] },
+    { kind: 'explain', prompt: 'Why?', points: ['It reads once'], options: {} }];
+  const kinds = project('unslop-kinds', [{ id: 'c1', narration: 'One two.', quiz: unshown }]);
+  take(kinds.work, kinds.sb, 'c1', 'One two.', []);
+  ok(tts(kinds.work), 'tts with fields the page does not show');
+  // final checks the storyboard it renders: a banned title stops it before any render output exists.
+  const titled = project('unslop-final', [{ id: 'c1', narration: 'One two.' }], { title: 'A vibrant title' });
+  fails(run(['final', titled.work], { env }), 'title: rule 7 "vibrant"', 'final with "vibrant" in the title');
+  assert.ok(!fs.existsSync(path.join(titled.work, 'final')), 'final rendered before the viewer text check');
+  assert.match(cli('help').stdout, /tts, final and lesson check the quiz text\s+against references\/unslop\.md/, 'help names the quiz text check');
 }
 
 // Intake and plan through the launcher: verbatim text, bound replies, stale profiles, gates that tts and final keep

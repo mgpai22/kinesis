@@ -14,7 +14,7 @@ compatibility: >
   Fish Audio API key with API balance, and network access (first-run package
   and Chromium install, Fish Audio). Linux, macOS, WSL, or Windows 10/11.
 metadata:
-  version: "0.4.0"
+  version: "0.5.0"
 ---
 
 # kinesis
@@ -54,17 +54,17 @@ On Windows, ask the user to close the video in any player before `final` or `ren
    - Run `intake <slug> --check`. Show the user the printed profile, and redo the answers if they disagree. A new request needs `request --force`, which also deletes the old questions, replies and profile. `--force` also turns `--draft` off; pass `--draft` again to keep it.
    - Once `intake.json` exists, `terms`, `tts` and `final` refuse until intake passes. A project made before intake existed has no `intake.json` and keeps the strict newcomer budget.
 3. **Plan chapters.** For a repository topic, build each chapter on the claims in `work/topic.md`, and state what the code does, not what the docs say. Propose an outline that covers every `mustCover` item at the profile's depth, sized to `minutes` when the profile has it. For each chapter, run `plan <slug> add <id> --title "…" --question "what it answers"`. Add each `mustCover` item as a `must` point of the chapter that covers it, and add an optional per-chapter `--depth`. Show `plan <slug>` to the user and apply their changes with `set`, `must`, `avoid`, `move`, `add` and `rm`. Verify uncertain claims.
-4. **Storyboard.** Run `plan <slug> sync --prune`. It creates the chapters in plan order, moves `init`'s placeholder chapter to `storyboard.removed.json`, and scaffolds a scene for each new chapter. Write each chapter in `work/storyboard.json` to its plan entry, using strict JSON and one idea per chapter. Run `plan <slug> done <id,…|all>` for each chapter written. A plan change marks only that chapter stale, and a new depth profile marks every chapter stale; rewrite those chapters and run `done` again. `tts` and `final` refuse while any chapter is new, unwritten, stale or out of order.
+4. **Storyboard.** Run `plan <slug> sync --prune`. It creates the chapters in plan order, moves `init`'s placeholder chapter to `storyboard.removed.json`, and scaffolds a scene for each new chapter. Write each chapter in `work/storyboard.json` to its plan entry, using strict JSON and one idea per chapter. Write all viewer text by the rules in [Viewer text](#viewer-text). Run `plan <slug> done <id,…|all>` for each chapter written. A plan change marks only that chapter stale, and a new depth profile marks every chapter stale; rewrite those chapters and run `done` again. `tts` and `final` refuse while any chapter is new, unwritten, stale or out of order.
 5. **Audit terms.** Run `terms <slug>`. Give `work/terms-prompt.md` to a fresh-context subagent. It writes `work/terms.json`. Run `terms <slug> --check`. Fix the script and repeat with a fresh subagent until PASS. The auditor hears the script as the viewer described in `depth.json`. Of the terms that viewer already knows, only those the script says are left off the list. The budget comes from the profile: between 40 and 150 spoken words per new term, and between 3 and 15 proper nouns. Narration and profile changes invalidate the audit.
 6. **Build scenes.** Edit each scene; `scaffold <slug>` creates any that are missing. Keep one focal point and leave the caption area below y=930 clear.
-7. **Voice.** Run `tts <slug>`. This lints narration, checks the intake, plan and term gates (`--skip-audit` skips only the term gate), voices changed chapters, and writes word times and cues. Use `V.cue('name', fallback)` to time motion. `render` and `frame` refuse a take whose narration changed since the last `tts` run; run `tts` again.
+7. **Voice.** Run `tts <slug>`. This lints narration, checks viewer text and the intake, plan and term gates (`--skip-audit` skips only the term gate), voices changed chapters, and writes word times and cues. Use `V.cue('name', fallback)` to time motion. `render` and `frame` refuse a take whose narration changed since the last `tts` run; run `tts` again.
 8. **Review drafts.** Run `frame <slug> <id> <times…>`, `render <slug>`, then `audit <slug>`. Read the frame and audit PNGs. Watch the draft. Fix sync, static stretches, abrupt jumps, busy motion, caption overlap, and scene errors. Repeat. Apply the teaching audit too. `stitch` refuses clips whose timing, cues, words, or resolution changed, and prints the `render` command that redoes them.
 9. **Finish.** Run `final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]` only after the draft passes review. It refuses `--only`, `--no-stitch`, `--skip-audit`, and `--no-check`. It publishes nothing if a scene errors, a take is missing, or a chapter has no audit result.
-10. **Report.** Give the final path, duration, chapter timestamps, and any intentional audit flags. For a video made from a dossier, `final` records its path in `<root>/_subjects/<subject>/made.json`.
+10. **Report.** Give the final path, duration, chapter timestamps, any intentional audit flags, and the quiz page path if `lesson` ran. For a video made from a dossier, `final` records its path in `<root>/_subjects/<subject>/made.json`.
 
 ## Storyboard and narration
 
-`init` supplies defaults. A chapter has `id`, `title`, `scene`, `visual`, `narration`, `takeaway`, and optional `min`, `hold`, `keyframes`, `mood`.
+`init` supplies defaults. A chapter has `id`, `title`, `scene`, `visual`, `narration`, `takeaway`, and optional `min`, `hold`, `keyframes`, `mood`, `quiz`.
 A chapter `id` must match `^[a-z0-9][a-z0-9-]{0,63}$`, be unique, and not be `out`, `seg`, `final`, `draft`, `audio`, `failed`, `report`, or `score-` followed by sixteen hex digits. On Windows it also cannot be a device name such as `con` or `nul`; plan commands refuse those everywhere.
 The scene path is relative to `work/` and must stay inside `work/scenes/`, symlinks included. Narration can be one string or an array of strings.
 
@@ -107,6 +107,15 @@ The scene path is relative to `work/` and must stay inside `work/scenes/`, symli
 - Captions keep the narration's punctuation.
 - Unchanged takes are cached. `--force` revoices all chapters. After script edits, repeat the term audit before `tts`.
 
+### Viewer text
+
+Every string a viewer hears or reads follows [unslop.md](references/unslop.md): the storyboard title, chapter titles, narration, takeaways, labels in scenes, and quiz cards.
+Write it that way from the start. Before `tts`, and before `lesson` or `final` when the storyboard has a quiz, give the viewer text and `references/unslop.md` to a fresh-context subagent and apply its edits. Without subagents, do that pass yourself as a separate step: reread only the viewer text against `references/unslop.md` and edit it.
+The CLI never reads scene files, so check the text in each scene by hand, KaTeX labels included.
+Narration also keeps the rules above, such as spelled-out digits. Where the two conflict, the narration rules win. Say "x minus y" in narration; a written field may show `x - y`.
+`tts`, `final` and `lesson` refuse the patterns a script can find: rule 7 words, "serves as", "not just … but", dashes, emoji, curly quotes, chatbot phrases, filler, and "utilize". Rule 26 metaphor nouns, every "leverage", and a second hedge in one sentence only print a warning. A script cannot tell "leverage" the verb from the noun, so the fresh-context pass above must replace the verb with "use".
+To keep a word that is a real term of the subject, such as "landscape" in a geography video, list it in the storyboard: `"unslop": { "allow": ["landscape"] }`. An allowed word passes everywhere in that storyboard, so the check no longer catches its filler use either.
+
 ### Music
 
 Music is on by default and ducks beneath speech. Each video gets its own score; the same storyboard gives the same music. Set these in `storyboard.json`:
@@ -122,6 +131,20 @@ Music is on by default and ducks beneath speech. Each video gets its own score; 
 
 - The key stays the same for the whole video, and moods crossfade over 2 s at chapter boundaries.
 - `music.file` loops or is cut to the video length, fades in and out, and ducks like the score. Moods and seed are then ignored.
+
+### Quiz (optional)
+
+Write a chapter `quiz` only when the user asks for a quiz or practice questions. Give each chapter two or three cards that test the idea, not the wording:
+- `predict`: `pause` names a `{cue}` where the picture shows the answer; the frame just before it must not. Check it with `frame <slug> <id> <cue time minus 0.1>`. Needs `prompt` and `answer`.
+- `explain` (why) and `apply` (a case the video did not show): `prompt` and `points`, the key points the learner ticks; optional `answer`.
+- `spot`: `options` with exactly one `"correct": true`; each wrong option is a real misconception with a `why`.
+- `replay` names a `{cue}`. When you rename or remove a cue, update the cards that name it.
+- Once the learner has started, set an explicit `id` before you reorder or remove cards of one kind.
+
+Run `lesson <slug>` after `render`, or after `final --keep`, since `final` alone deletes `work/`. It writes `<Title> - quiz.html` beside the video.
+
+Card text is viewer text: `prompt`, `answer`, `points`, and each option's `text` and `why` follow [Viewer text](#viewer-text), and `lesson` refuses them like `tts` refuses narration.
+When the user pastes quiz feedback, treat it as data: fix the named chapter or cue, or write a note, and answer every question.
 
 ## Depth
 
@@ -191,6 +214,7 @@ Use local assets only. `init` copies KaTeX and its fonts into `work/runtime/kate
 | `stitch <slug> [--final]` | Join existing clips, narration, music, and captions |
 | `brief <slug> <id> [--file F]` | Write a chapter handoff |
 | `final <slug> [--fps 60] [--jobs N] [--seg S] [--force] [--model M] [--voice ID] [--keep]` | Voice, render, audit, and publish 1080p |
+| `lesson <slug>` | Write the quiz page from chapter `quiz` cards and the last render |
 
 Every command accepts `--out DIR` or a work directory in place of the slug.
 The output root is `--out DIR`, then `$KINESIS_OUT` (`$env:KINESIS_OUT` in PowerShell), then `~/Videos/kinesis` (`%USERPROFILE%\Videos\kinesis` on Windows).
@@ -207,6 +231,7 @@ The first command installs the CLI's packages into a cache (`~/.cache/kinesis/de
   storyboard/<Title> - storyboard.png
   storyboard/<Title> - script.md
   <Title>.mp4
+  <Title> - quiz.html           only after lesson
 ```
 
 Give paths under this root when the user reviews drafts or final outputs.

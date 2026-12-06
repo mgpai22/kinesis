@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- Add an opt-in chapter `quiz` with four card kinds: predict, explain, apply and spot. `kinesis lesson` writes one self-contained page, `<Title> - quiz.html`, beside the video. Its timestamps come from the last render and open the video at the moment to rewatch, reviews are spaced per chapter, and progress stays in the browser. A bad card stops every command that reads the storyboard.
+- Bundle the unslop writing rules from pstack (MIT, Lauren Tan) as `references/unslop.md`, and apply them to all viewer text. `tts`, `final` and `lesson` refuse the patterns a script can find in the title, chapter titles, narration, takeaways and quiz cards, and warn on metaphor nouns and stacked hedges. A storyboard `unslop.allow` list lets a real term of the subject through.
+- Restyle the quiz page: a black theme, a light theme and a System | Light | Dark switch. Each card kind has a shape as well as a color, so color-blind readers can tell them apart. "Ask a question" sits at the foot of each card, and "Copy for agent" copies the feedback.
+
 ## 0.4.0
 
 - Add a first step for code repositories. `kinesis discover <subject> --repo` takes a folder, a git URL or GitHub's `owner/repo`; a URL is cloned once into a cache outside the workspace and reused, and `--refresh` fetches it again. It reads the repository at its HEAD commit, lists the folders of text files and the docs pages, splits them into areas, and writes one reader prompt per area that follows `references/discover.md`. Files over 1 MiB, and any past a 256 MiB read budget, are listed without line counts.

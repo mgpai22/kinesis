@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{TITLE}} · quiz</title>
+<script>
+// Theme before the first paint: the stored pick (System, Light or Dark) becomes data-theme on <html>; System follows the OS live.
+(() => {
+  const KEY = 'kinesis:theme', root = document.documentElement, os = matchMedia('(prefers-color-scheme: light)');
+  let pick = 'system';
+  try { const s = localStorage.getItem(KEY); if (s === 'light' || s === 'dark') pick = s; } catch {}
+  const apply = () => { root.dataset.pick = pick; root.dataset.theme = pick === 'system' ? (os.matches ? 'light' : 'dark') : pick; };
+  os.addEventListener('change', apply);
+  window.setTheme = p => { pick = p; try { localStorage.setItem(KEY, p); } catch {} apply(); };
+  apply();
+})();
+</script>
+<style>
+/* Color only reinforces meaning; a shape, icon, border style or word always carries it too. Colors come from the Okabe–Ito set,
+   set lighter or darker per theme: every colored mark reaches 3:1 on its surface, and colored items stay apart for red-green
+   color-blind readers by lightness and the blue–yellow axis (CIEDE2000 under the Machado 2009 simulations). Text stays gray. */
+:root {
+  color-scheme: dark;
+  --bg: #000; --ink: #fff; --ink-2: #a3a3a3; --ink-3: #808080; --grid: #1c1c1c; --axis: #333;
+  --control: #141414; --control-on: #262626; --card: #0a0a0a; --line: #2a2a2a; --focus: #6b6b6b; --primary-hover: #d4d4d4;
+  --k-predict: #0676b4; --k-explain: #f1c86c; --k-apply: #4dbb9d; --k-spot: #d86a13;
+  --ok: #6caed3; --gate: #f9f4b3; --bad: #ba5200;
+  --sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+:root[data-theme=light] {
+  color-scheme: light;
+  --bg: #fff; --ink: #0a0a0a; --ink-2: #525252; --ink-3: #666; --grid: #f0f0f0; --axis: #d4d4d4;
+  --control: #f5f5f5; --control-on: #e5e5e5; --card: #fafafa; --line: #e5e5e5; --focus: #737373; --primary-hover: #333;
+  --k-predict: #00507d; --k-explain: #8a5f00; --k-apply: #00926a; --k-spot: #4b2100;
+  --ok: #005b8e; --gate: #ad7700; --bad: #401c00;
+}
+:root {
+  --i-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 6.5l2.5 2.5L10 3' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --i-cross: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 3l6 6M9 3l-6 6' stroke='black' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E");
+  --i-half: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Ccircle cx='6' cy='6' r='4.25' fill='none' stroke='black' stroke-width='1.5'/%3E%3Cpath d='M6 1.75a4.25 4.25 0 0 0 0 8.5z'/%3E%3C/svg%3E");
+}
+/* Each card kind has its own shape as well as its color: predict ●, explain ■, apply ▲, spot ◆. */
+[data-k=predict] { --c: var(--k-predict); --shape: circle(50%); } [data-k=explain] { --c: var(--k-explain); --shape: inset(1px); }
+[data-k=apply] { --c: var(--k-apply); --shape: polygon(50% 0, 100% 100%, 0 100%); } [data-k=spot] { --c: var(--k-spot); --shape: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+.tag::before, .grade::before { content: ""; flex: none; width: 12px; height: 12px; background: var(--g); mask: var(--icon) center / contain no-repeat; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 28px 16px 60px; background: var(--bg); color: var(--ink); font: 15px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
+header, main, #fb { max-width: 1180px; margin: 0 auto; }
+header { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px 32px; padding: 40px 0 36px; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+header .grow { flex: 1 1 320px; min-width: 0; }
+.eyebrow { margin: 0 0 10px; font-size: 11px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); }
+header h1 { margin: 0; font-size: 44px; font-weight: 500; letter-spacing: -0.025em; line-height: 1.1; overflow-wrap: anywhere; }
+.lede { max-width: 70ch; margin: 12px 0 0; color: var(--ink-2); font-size: 17px; text-wrap: pretty; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-top: 22px; }
+/* A legend key: a short colored line with the kind's shape, as on the reference charts. */
+.key { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; }
+.key i { position: relative; width: 18px; height: 2px; border-radius: 2px; background: var(--c); }
+.key i::after { content: ""; position: absolute; left: 4px; top: -4px; width: 10px; height: 10px; background: var(--c); clip-path: var(--shape); }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 24px; }
+aside { align-self: start; position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; }
+@media (max-width: 900px) {
+  body { padding: 16px 16px 48px; }
+  header { padding: 20px 0 28px; }
+  header h1 { font-size: 30px; }
+  .lede { font-size: 15px; }
+  main { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+  aside { position: static; max-height: none; }
+}
+/* A long unbroken word, such as an identifier, wraps inside the card instead of running past its edge. */
+.card { position: relative; overflow: hidden; overflow-wrap: anywhere; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 22px; }
+.card[data-k]::before { content: ""; position: absolute; left: 0; top: 0; right: 0; height: 2px; background: var(--c); }
+@media (max-width: 900px) { .card { padding: 16px; } }
+aside h2, .reveal h3, .lead h3, .label { margin: 0 0 10px; font-size: 11px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); }
+h2.prompt { margin: 14px 0 16px; font-size: 21px; font-weight: 500; letter-spacing: -0.01em; line-height: 1.4; }
+.meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; color: var(--ink-2); font-size: 13px; }
+.kind { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--ink); }
+.kind::before { content: ""; flex: none; width: 10px; height: 10px; background: var(--c); clip-path: var(--shape); }
+.ts { color: var(--ink-3); font: 12px var(--mono); font-variant-numeric: tabular-nums; text-decoration: none; white-space: nowrap; border-radius: 4px; }
+/* The predict still keeps a dark frame with the faint grid in both themes, because the video frames are dark. */
+img.still { display: block; width: 100%; margin-top: 16px; padding: 18px; border: 1px solid #1c1c1c; border-radius: 12px;
+  background: linear-gradient(#1c1c1c 1px, transparent 1px) 0 0 / 100% 28px, linear-gradient(90deg, #1c1c1c 1px, transparent 1px) 0 0 / 28px 100%, #000; }
+@media (max-width: 900px) { img.still { padding: 10px; } }
+/* Text boxes sit flush with the card and grow with their text up to half the screen; no resize grip. */
+textarea { display: block; width: 100%; min-height: 96px; max-height: 50vh; overflow-y: auto; resize: none; field-sizing: content;
+  background: var(--card); color: var(--ink); font: inherit; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+textarea::placeholder { color: var(--ink-3); }
+textarea:focus { outline: none; }
+textarea:focus-visible { border-color: var(--focus); }
+button:focus-visible, .ts:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+button { font: 500 13px var(--sans); color: var(--ink-2); background: var(--control); border: 0; border-radius: 999px; padding: 7px 14px; cursor: pointer; }
+button.primary { color: var(--bg); background: var(--ink); padding: 8px 18px; }
+/* The card's footer: the primary action (Reveal, the grades or Next) on the left, "Ask a question" on the right, centered on one row.
+   The grades' label sits on its own row above, so it does not pull the row off center. */
+.foot { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 16px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--grid); }
+.lead { display: contents; }
+.lead > * { grid-column: 1; justify-self: start; }
+.lead h3 { grid-column: 1 / -1; }
+.askbtn { grid-column: 2; display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px 7px 10px; background: none; box-shadow: inset 0 0 0 1px var(--line); }
+@media (max-width: 520px) { .foot:has(.seg) { grid-template-columns: minmax(0, 1fr); row-gap: 12px; } .foot:has(.seg) .askbtn { grid-column: 1; justify-self: end; } }
+.askbtn svg { flex: none; }
+.askbtn[aria-expanded=true] { background: var(--control-on); color: var(--ink); }
+.askpanel { margin-top: 12px; }
+.askpanel textarea { min-height: 64px; }
+.hint { margin: 8px 0 0; color: var(--ink-3); font-size: 13px; }
+/* Segmented controls, like the references' "Linear | Log": the grades (the suggested one filled) and the theme (the picked one filled). */
+.seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 4px; background: var(--control); border-radius: 999px; }
+.seg button { display: inline-flex; align-items: center; gap: 8px; background: none; color: var(--ink-2); }
+/* Grades: Missed ✕, Partly ◐, Got it ✓. The filled segment also gets a ring, so the pick does not rest on fill alone. */
+.seg button.suggested, .seg button[aria-checked=true] { background: var(--control-on); color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink-3); }
+.grade[data-g=again] { --g: var(--bad); --icon: var(--i-cross); } .grade[data-g=hard] { --g: var(--gate); --icon: var(--i-half); } .grade[data-g=good] { --g: var(--ok); --icon: var(--i-check); }
+.reveal { margin-top: 22px; padding-top: 20px; border-top: 1px solid var(--grid); }
+.reveal p { margin: 0 0 18px; color: var(--ink-2); }
+.points { list-style: none; margin: 0 0 18px; padding: 0; }
+.points label { display: flex; gap: 12px; padding: 6px 0; cursor: pointer; color: var(--ink-2); }
+.points input:checked + span { color: var(--ink); }
+.points input { flex: none; width: 16px; height: 16px; margin-top: 3px; accent-color: var(--ink); }
+.opt { display: block; width: 100%; text-align: left; margin-top: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--card); color: var(--ink); font-size: 15px; font-weight: 400; }
+.opt[disabled] { cursor: default; color: var(--ink-2); }
+/* The result is in the tag's words and icon and in the border style: the right answer solid, a wrong pick dashed. */
+.opt.right, .opt.wrong { color: var(--ink); border: 2px solid var(--g); padding: 11px 13px; }
+.opt.right { --g: var(--ok); --icon: var(--i-check); } .opt.wrong { --g: var(--bad); --icon: var(--i-cross); border-style: dashed; }
+.opt .why { display: block; margin-top: 6px; color: var(--ink-2); font-size: 13.5px; }
+.opt .tag { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; padding: 1px 8px 1px 6px; border: 1px solid var(--g); border-radius: 999px; color: var(--ink);
+  font-size: 10.5px; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; vertical-align: 1px; }
+.opt .tag::before { width: 10px; height: 10px; }
+/* Chapters are small nodes: number and state in mono, white title. A dashed border marks a chapter not yet reviewed. */
+.row { display: flex; gap: 12px; align-items: baseline; margin-bottom: 8px; padding: 12px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+.row.new { border-style: dashed; border-color: var(--axis); }
+.row.on { background: var(--control); border: 1px solid var(--ink-3); }
+.row .n { flex: none; color: var(--ink-3); font: 11px var(--mono); }
+.row .body { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: baseline; }
+.row .body > :first-child { grid-column: 1 / -1; font-weight: 500; overflow-wrap: anywhere; }
+.row button { display: block; padding: 0; background: none; border-radius: 4px; text-align: left; font-size: 15px; color: var(--ink); }
+.row .st { margin-top: 3px; color: var(--ink-3); font: 12px var(--mono); }
+.row .st.due { color: var(--ink-2); }
+.row .st.due::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--gate); vertical-align: 1px; }
+.row.new .st.due::before { display: none; }
+#fb { display: none; margin-bottom: 24px; }
+#fb.open { display: block; }
+#fb textarea { min-height: 240px; font: 13px/1.5 var(--mono); }
+.note { color: var(--ink-2); font-size: 14px; }
+#fbmsg { min-height: 1.55em; }
+/* Hover only for a real pointer, so a tap on a phone never leaves a stuck hover. Hover changes are instant. */
+@media (hover: hover) and (pointer: fine) {
+  .ts:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+  button:hover { color: var(--ink); background: var(--control-on); }
+  button.primary:hover { color: var(--bg); background: var(--primary-hover); }
+  .opt:hover { background: var(--control); }
+  .opt[disabled]:hover { background: var(--card); }
+  .row button:hover { background: none; text-decoration: underline; text-underline-offset: 3px; }
+}
+/* Motion: only transform and opacity, CSS transitions only. Next card, Next and chapter switches change instantly.
+   Press feedback on every button (grade pills and spot options too); the revealed answer, the feedback panel and its message fade in. */
+:root { --ease: cubic-bezier(0.23, 1, 0.32, 1); }
+button { transition: transform 120ms var(--ease); }
+button:active { transform: scale(0.97); }
+.reveal { transition: opacity 160ms var(--ease), transform 160ms var(--ease); }
+#fb, #fbmsg .say, .askpanel { transition: opacity 150ms var(--ease); }
+@starting-style {
+  .reveal { opacity: 0; transform: translateY(4px); }
+  #fb.open, #fbmsg .say, .askpanel { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  button { transition: none; }
+  button:active { transform: none; }
+  .reveal { transition: opacity 160ms var(--ease); }
+  @starting-style { .reveal { transform: none; } }
+}
+</style></head>
+<body>
+<header>
+  <div class="grow"><div class="eyebrow" id="sub"></div><h1 id="title"></h1>
+    <p class="lede">Answer each card before you look, then grade yourself. Cards you miss come back sooner.</p><div class="legend" id="legend"></div></div>
+  <div class="tools">
+    <div class="seg" id="theme" role="radiogroup" aria-label="Color theme"><button type="button" role="radio" data-t="system">System</button><button type="button" role="radio" data-t="light">Light</button><button type="button" role="radio" data-t="dark">Dark</button></div>
+    <button id="copy">Copy for agent</button>
+  </div>
+</header>
+<section id="fb"><div class="card"><div class="label" id="fbmsg"></div><textarea id="fbtext" readonly></textarea></div></section>
+<main><section class="card" id="card"></section><aside><h2>Chapters</h2><div id="rows"></div></aside></main>
+<script type="application/json" id="data">{{DATA}}</script>
+<script>
+const D = JSON.parse(document.getElementById('data').textContent);
+const KEY = 'kinesis:quiz:' + D.slug, DAY = 864e5;
+const KINDS = { predict: 'Predict', explain: 'Explain why', apply: 'Apply it', spot: 'Spot the misconception' };
+const GRADES = { again: 'Missed it', hard: 'Partly', good: 'Got it' };
+const ideas = D.chapters.filter(c => c.cards.length);
+
+// Progress lives in localStorage when the browser allows it; the page works the same without it.
+let S = { ideas: {}, cards: {} };
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.ideas && s.cards) S = s; } catch {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
+
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) { if (k === 'on') for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn); else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v); }
+  e.append(...kids.flat().filter(k => k != null && k !== false));
+  return e;
+}
+const clock = s => { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const span = r => clock(r.a) + '–' + clock(r.b);
+// A YouTube-style timestamp. It opens the video file published next to this page at that moment.
+const chip = (r, text) => h('a', { class: 'ts', target: '_blank', rel: 'noopener', title: 'Open the video at ' + clock(r.a) + (r.cue ? ' (cue {' + r.cue + '})' : ''),
+  href: D.video.split('/').map(encodeURIComponent).join('/') + '#t=' + Math.floor(r.a) + ',' + Math.ceil(r.b) }, text || span(r));
+const idea = id => S.ideas[id] || { ivl: 0, ease: 2.5, reps: 0, turn: 0, due: 0 };
+const isDue = c => idea(c.id).due <= Date.now();
+const turnOf = c => c.cards[idea(c.id).turn % c.cards.length];
+const rec = (c, q) => S.cards[c.id + '/' + q.id] ||= { grades: [] };
+const away = ms => ms < 36e5 ? Math.max(1, Math.round(ms / 6e4)) + ' min' : ms < DAY ? Math.round(ms / 36e5) + ' h' : Math.round(ms / DAY) + ' d';
+
+// SM-2 with three grades, kept per idea (chapter). Each review moves to the idea's next card.
+function schedule(c, q, g) {
+  const s = S.ideas[c.id] = idea(c.id), r = rec(c, q);
+  if (g === 'again') { s.reps = 0; s.ivl = 0; s.ease = Math.max(1.3, s.ease - 0.2); s.due = Date.now() + 10 * 6e4; }
+  else {
+    if (g === 'hard') { s.ivl = Math.max(1, s.ivl * 1.2); s.ease = Math.max(1.3, s.ease - 0.15); }
+    else s.ivl = s.reps === 0 ? 1 : s.reps === 1 ? 3 : s.ivl * s.ease;
+    s.reps++; s.due = Date.now() + s.ivl * DAY;
+  }
+  s.turn++;
+  r.grades.push(g); r.at = new Date().toISOString(); delete r.pending;
+  save();
+}
+
+let current = ideas.find(isDue) || null;
+function next() { current = ideas.find(isDue) || null; render(); }
+
+// "Ask a question": a pill in the card's footer that opens a box for a question to the agent that made the video.
+function askBox(c, q) {
+  const r = S.cards[c.id + '/' + q.id], id = 'ask-' + c.id + '-' + q.id;
+  const box = h('textarea', { 'aria-label': 'Your question about this card', placeholder: 'What is unclear?',
+    on: { input: e => { rec(c, q).ask = e.target.value; save(); } } });
+  box.value = r?.ask || '';
+  const panel = h('div', { class: 'askpanel', id }, box, h('p', { class: 'hint' }, 'Your question goes into the feedback for your agent.'));
+  const icon = document.createElement('template');
+  icon.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">'
+    + '<circle cx="8" cy="8" r="6.75"/><path d="M6.2 6.3a1.85 1.85 0 1 1 2.55 1.7c-.5.22-.75.58-.75 1.1v.3"/><circle cx="8" cy="11.5" r=".85" fill="currentColor" stroke="none"/></svg>';
+  const label = h('span');
+  const toggle = h('button', { type: 'button', class: 'askbtn', 'aria-controls': id, title: 'Ask the agent that made this video',
+    on: { click: () => { show(panel.hidden); if (!panel.hidden) box.focus(); } } }, icon.content.firstChild, label);
+  const show = open => { panel.hidden = !open; toggle.setAttribute('aria-expanded', String(open)); label.textContent = open ? 'Hide question' : 'Ask a question'; };
+  show(!!r?.ask);
+  return { toggle, panel };
+}
+
+function renderCard() {
+  const el = document.getElementById('card');
+  el.replaceChildren(); delete el.dataset.k;
+  if (!ideas.length) { el.append(h('p', { class: 'note' }, 'This video has no quiz cards.')); return; }
+  if (!current) {
+    const soon = ideas.reduce((a, b) => idea(a.id).due <= idea(b.id).due ? a : b);
+    el.append(h('h2', { class: 'prompt' }, "You're caught up."),
+      h('p', { class: 'note' }, 'Next review: "' + soon.title + '" in ' + away(idea(soon.id).due - Date.now()) + '. Pick a chapter to practise early.'));
+    return;
+  }
+  const c = current, q = turnOf(c), lead = h('div', { class: 'lead' }), ask = askBox(c, q), foot = h('div', { class: 'foot' }, lead, ask.toggle);
+  el.dataset.k = q.kind;
+  el.append(h('div', { class: 'meta' }, h('span', { class: 'kind' }, KINDS[q.kind]), h('span', null, c.title), chip(c)));
+  if (q.still) el.append(h('img', { class: 'still', src: q.still, alt: 'The scene just before ' + clock(q.replay.a) }));
+  el.append(h('h2', { class: 'prompt' }, q.prompt));
+  const after = h('div', { class: 'reveal' });
+
+  if (q.kind === 'spot') {
+    const opts = q.options.map(o => h('button', { class: 'opt', on: { click: () => {
+      const r = rec(c, q);
+      r.picked = o.text; r.pickedWhy = o.correct ? '' : o.why; r.pickedCue = o.replay?.cue || '';
+      opts.forEach((b, i) => {
+        const x = q.options[i];
+        b.disabled = true;
+        if (x.correct || x === o) b.classList.add(x.correct ? 'right' : 'wrong');
+        if (x.correct) b.append(h('span', { class: 'tag' }, x === o ? 'Correct · your pick' : 'Correct'));
+        else if (x === o) b.append(h('span', { class: 'tag' }, 'Wrong · your pick'));
+        if (x.why) b.append(h('span', { class: 'why' }, x.why));
+      });
+      schedule(c, q, o.correct ? 'good' : 'again');
+      after.append(h('div', { class: 'meta' }, 'Watch it again:', chip(o.replay || q.replay)));
+      lead.replaceChildren(h('button', { class: 'primary', on: { click: next } }, 'Next'));
+      el.insertBefore(after, foot);
+      renderRows();
+    } } }, o.text));
+    el.append(...opts);
+  } else {
+    const answer = h('textarea', { 'aria-label': 'Your answer', placeholder: q.kind === 'predict' ? 'What happens next? Commit to a guess before you look.' : 'Reason it out in your own words before you look.' });
+    const reveal = h('button', { class: 'primary', on: { click: () => {
+      const r = rec(c, q), points = q.points || [];
+      // A reveal starts a new attempt: the export shows no grade for it until the learner grades it; earlier grades stay as history.
+      r.answer = answer.value.trim(); r.missed = points.slice(); r.pending = true;
+      answer.readOnly = true;
+      const buttons = Object.entries(GRADES).map(([g, text]) => h('button', { class: 'grade', 'data-g': g, on: { click: () => { schedule(c, q, g); next(); } } }, text));
+      const suggest = () => {
+        const hit = points.length - r.missed.length, g = !points.length ? '' : hit === points.length ? 'good' : hit * 2 >= points.length ? 'hard' : 'again';
+        buttons.forEach(b => b.classList.toggle('suggested', b.dataset.g === g));
+      };
+      if (q.answer) after.append(h('h3', null, q.kind === 'predict' ? 'What happens' : 'One good answer'), h('p', null, q.answer));
+      if (points.length) after.append(h('h3', null, 'Tick what your answer covered'), h('ul', { class: 'points' }, points.map(p =>
+        h('li', null, h('label', null, h('input', { type: 'checkbox', on: { change: e => { r.missed = r.missed.filter(x => x !== p); if (!e.target.checked) r.missed.push(p); save(); suggest(); } } }), h('span', null, p))))));
+      after.append(h('div', { class: 'meta' }, q.kind === 'predict' ? 'Watch the reveal:' : 'Watch it again:', chip(q.replay)));
+      lead.replaceChildren(h('h3', null, 'How did you do?'), h('div', { class: 'seg' }, buttons));
+      el.insertBefore(after, foot);
+      suggest(); save();
+    } } }, 'Reveal');
+    el.append(answer); lead.append(reveal);
+  }
+  el.append(foot, ask.panel);
+  el.querySelectorAll('textarea').forEach(fit);
+}
+
+function renderRows() {
+  document.getElementById('rows').replaceChildren(...D.chapters.map((c, i) => {
+    const s = idea(c.id), n = c.cards.length;
+    const st = !n ? 'No quiz' : (n === 1 ? '1 card' : n + ' cards') + ' · ' + (!S.ideas[c.id] ? 'new' : isDue(c) ? 'due now' : 'next in ' + away(s.due - Date.now()));
+    return h('div', { class: 'row' + (c === current ? ' on' : '') + (n && !S.ideas[c.id] ? ' new' : '') }, h('span', { class: 'n' }, String(i + 1).padStart(2, '0')), h('div', { class: 'body' },
+      n ? h('button', { 'aria-current': c === current ? 'true' : false, on: { click: () => { current = c; render(); } } }, c.title) : h('div', null, c.title),
+      h('div', { class: 'st' + (n && isDue(c) ? ' due' : '') }, st), chip(c, clock(c.a))));
+  }));
+  const due = ideas.filter(isDue).length;
+  document.getElementById('sub').textContent = 'Quiz · ' + ideas.length + (ideas.length === 1 ? ' idea' : ' ideas') + ' · ' + (due ? due + ' due now' : 'nothing due');
+}
+function render() { renderCard(); renderRows(); }
+
+// Plain markdown for the authoring agent: chapter ids and cue names say where in storyboard.json to act.
+function feedback() {
+  const word = { again: 'missed', hard: 'partly', good: 'got it' };
+  let out = '', weak = [];
+  for (const c of ideas) {
+    let part = '';
+    for (const q of c.cards) {
+      const r = S.cards[c.id + '/' + q.id];
+      if (!r || !(r.grades.length || r.ask || r.missed)) continue;
+      const say = g => q.kind === 'spot' ? (g === 'good' ? 'correct' : 'wrong') : word[g];
+      // The earlier page saved a reveal without `pending`: missed points with no grade are an ungraded attempt too.
+      const pending = r.pending || (!!r.missed && !r.grades.length), last = pending ? undefined : r.grades.at(-1);
+      const cues = [q.pause && 'pause {' + q.pause + '}', q.replay.cue && 'replay {' + q.replay.cue + '}'].filter(Boolean).join(', ');
+      const history = r.grades.length > (last ? 1 : 0) ? ' (history: ' + r.grades.map(say).join(', ') + ')' : '';
+      // A pending retry stays weak while any earlier grade fell short.
+      if ((pending ? r.grades.some(g => g !== 'good') : last === 'again' || last === 'hard') || r.ask) weak.push(c.id + '/' + q.id);
+      part += '\n### card ' + q.id + ' (' + q.kind + ')\n- prompt: ' + q.prompt + '\n- video: ' + span(q.replay) + (cues ? ' · cues: ' + cues : '') + '\n';
+      if (last) part += '- ' + (q.kind === 'spot' ? 'result: ' : 'self-grade: ') + say(last) + history + '\n';
+      else if (pending) part += '- not graded yet' + history + '\n';
+      if (q.kind === 'spot' && r.picked) part += '- picked: ' + r.picked + (r.pickedWhy ? ' (wrong)\n- misconception: ' + r.pickedWhy + (r.pickedCue ? ' · replay {' + r.pickedCue + '}' : '') : ' (correct)') + '\n';
+      if (q.kind !== 'spot' && r.missed) part += '- learner answer: ' + (r.answer || '(left blank)') + '\n' + r.missed.map(p => '- missed point: ' + p + '\n').join('');
+      if (r.ask) part += '- QUESTION: ' + r.ask + '\n';
+    }
+    if (part) out += '\n## chapter ' + c.id + ' · ' + c.title + ' (' + span(c) + ')\n' + part;
+  }
+  if (!out) return '';
+  return '# Quiz feedback: ' + D.title + '\nslug: ' + D.slug + "\n\nThis is a learner's result from the kinesis quiz page. Chapter ids and {cue} names refer to storyboard.json. "
+    + 'For each weak card, fix that chapter of the video or write a supplemental note; answer every QUESTION.\n\n'
+    + 'Needs attention: ' + (weak.join(', ') || 'none') + '\n' + out;
+}
+// Browsers without CSS field-sizing: set the box's height from its text on every input, with no animation.
+const fit = t => { if (CSS.supports('field-sizing', 'content')) return; t.style.height = 'auto'; t.style.height = t.scrollHeight + t.offsetHeight - t.clientHeight + 'px'; };
+for (const ev of ['input', 'focusin']) document.addEventListener(ev, e => { if (e.target instanceof HTMLTextAreaElement) fit(e.target); });
+document.getElementById('copy').addEventListener('click', async () => {
+  const text = feedback(), box = document.getElementById('fbtext'), msg = document.getElementById('fbmsg');
+  document.getElementById('fb').classList.add('open');
+  box.value = text || 'Nothing to send yet. Answer a card or ask a question first.'; fit(box);
+  // Each message is a new node, so it fades in through @starting-style; #fbmsg keeps one line of height, so nothing moves.
+  const say = t => msg.replaceChildren(h('span', { class: 'say' }, t));
+  if (!text) { say('No feedback yet'); return; }
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch { box.select(); try { ok = document.execCommand('copy'); } catch {} }
+  say(ok ? 'Copied. Paste it into the chat with the agent that made this video.' : 'Could not reach the clipboard. Select this text, copy it, and paste it into the chat with the agent that made this video.');
+  if (!ok) box.select();
+});
+document.getElementById('title').textContent = D.title;
+// Theme picker: a radio group. Tab reaches the picked option; arrow keys move the pick, as in any radio group.
+const themeOpts = [...document.querySelectorAll('#theme [role=radio]')];
+const showTheme = () => themeOpts.forEach(b => { const on = b.dataset.t === document.documentElement.dataset.pick; b.setAttribute('aria-checked', on); b.tabIndex = on ? 0 : -1; });
+const pickTheme = b => { setTheme(b.dataset.t); showTheme(); };
+themeOpts.forEach(b => b.addEventListener('click', () => pickTheme(b)));
+document.getElementById('theme').addEventListener('keydown', e => {
+  const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const b = themeOpts[(themeOpts.findIndex(x => x.dataset.t === document.documentElement.dataset.pick) + step + themeOpts.length) % themeOpts.length];
+  pickTheme(b); b.focus();
+});
+showTheme();
+document.getElementById('legend').append(...Object.entries(KINDS).filter(([k]) => ideas.some(c => c.cards.some(q => q.kind === k)))
+  .map(([k, text]) => h('span', { class: 'key', 'data-k': k }, h('i'), text)));
+render();
+</script>
+</body></html>

@@ -4,11 +4,11 @@ An agent skill that turns a concept into a narrated, captioned, 3Blue1Brown-styl
 
 ## Demo
 
-[Watch "How KV caching works"](docs/demo.mp4) (80 s, made with kinesis).
+[Watch "How KV caching works"](docs/demo.mp4) (80 s, made with kinesis 0.5.0).
 
 ![Chapter 1: slow start, fast rest](docs/images/hook.jpg)
 ![Chapter 2: summaries are made once and kept](docs/images/remember.jpg)
-![Chapter 3: the cache fills in one go](docs/images/cost.jpg)
+![Chapter 3: the cache fills at once](docs/images/cost.jpg)
 
 ## Install
 
